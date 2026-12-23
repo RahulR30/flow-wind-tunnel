@@ -118,17 +118,25 @@ Klaviyo API (read-only)                 offline, deterministic                 K
 
 ## How it uses Klaviyo
 
+All API calls go through Klaviyo's official Python SDK,
+[`klaviyo-api`](https://github.com/klaviyo/klaviyo-api-python) (v25, API revision `2026-10-15`).
+
 | Klaviyo surface | Used for |
 |---|---|
-| `GET /api/flows` + `GET /api/flows/{id}?additional-fields[flow]=definition` | Read every flow's full definition (triggers, filters, actions, links). |
-| `GET /api/segments?fields[segment]=name,definition`, `GET /api/lists`, `GET /api/metrics` | Segment logic for membership over time; names for reports. |
-| `PATCH /api/flow-actions/{id}` | Apply a fix to a live flow (`--mode patch`). |
-| `POST /api/flows` | Create a fixed copy, every action in draft (`--mode draft`, the default). |
+| `Flows.get_flows` + `Flows.get_flow(..., additional_fields_flow=["definition"])` (`GET /api/flows`, `GET /api/flows/{id}`) | Read every flow's full definition (triggers, filters, actions, links). |
+| `Segments.get_segments` (with `definition`), `Lists.get_lists`, `Metrics.get_metrics` | Segment logic for membership over time; names for reports. |
+| `Flows.update_flow_action` (`PATCH /api/flow-actions/{id}`) | Apply a fix to a live flow (`--mode patch`). |
+| `Flows.create_flow` (`POST /api/flows`) | Create a fixed copy, every action in draft (`--mode draft`, the default). |
 | Flow definition schema (OpenAPI `2026-10-15`) | The simulator's input format. Tests validate the demo and every generated fix against the published spec. |
 | MCP | A companion MCP server for agents working with Klaviyo's own MCP server. |
 
-The client sends the `revision: 2026-10-15` header, follows pagination, keeps to each
-endpoint's published rate limits, and retries 429/5xx responses, honouring `Retry-After`.
+Reads use the SDK's dictionary mode, so flow definitions are stored exactly as Klaviyo sends
+them, including fields the SDK does not model yet. Writes go through the SDK's typed request
+models (`FlowActionUpdateQuery`, `FlowCreateQuery`); a test checks that this round trip changes
+nothing. The SDK sets the revision header and retries 429/5xx responses; on top of that, the
+client paces calls to each endpoint's published rate limits, passes the environment's proxy
+and CA settings to the SDK (it does not read them itself), and turns API and network failures
+into short messages with a hint (for example, which scope a 403 needs).
 
 ## Run it locally
 
@@ -250,8 +258,9 @@ uv run ruff check . && uv run ruff format --check . && uv run mypy src tests
 - A property-based test (Hypothesis) checking determinism and invariants on random populations.
 - Golden tests on the demo account: planted issues are found, the fix plan converges, a
   second plan proposes nothing, and Maya's story holds.
-- HTTP tests (respx) for auth, pagination, 429 retries, error details, rate limiting and
-  request bodies.
+- Client tests against a local fake Klaviyo server (the SDK's real HTTP stack, no mocks):
+  auth and revision headers, pagination cursors, 429 retries, error details, request bodies,
+  unreachable hosts, rate limiting, and `windtunnel pull` end to end.
 - **Schema conformance:** the demo account, every fixed flow and every create payload are
   validated against Klaviyo's published OpenAPI schema (downloaded at test time).
 - MCP tests in-process and over a real stdio connection.
@@ -273,13 +282,13 @@ uv run ruff check . && uv run ruff format --check . && uv run mypy src tests
 | Material | Use | License |
 |---|---|---|
 | [pydantic](https://github.com/pydantic/pydantic) | Snapshot models | MIT |
-| [httpx](https://github.com/encode/httpx) | HTTP client | BSD-3-Clause |
+| [klaviyo-api](https://github.com/klaviyo/klaviyo-api-python) (Klaviyo's official Python SDK) | All Klaviyo API calls | MIT |
+| [urllib3](https://github.com/urllib3/urllib3) (used by the SDK) | Network error handling | MIT |
 | [Typer](https://github.com/fastapi/typer) | CLI | MIT |
 | [Rich](https://github.com/Textualize/rich) | Terminal output | MIT |
 | [Jinja2](https://github.com/pallets/jinja) | HTML report template | BSD-3-Clause |
 | [MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk) (optional) | MCP server | MIT |
 | pytest, pytest-cov, ruff, mypy, jsonschema (development only) | Testing and checks | MIT |
-| respx (development only) | HTTP mocking | BSD-3-Clause |
 | Hypothesis (development only) | Property-based tests | MPL-2.0 |
 | [Klaviyo OpenAPI spec](https://github.com/klaviyo/openapi) | Read to implement the API client and flow schema; downloaded at test time to validate fixtures (not included in this repository) | Klaviyo's terms |
 | Claude Code (Anthropic) | AI coding assistant during development (see above) | Anthropic's terms |

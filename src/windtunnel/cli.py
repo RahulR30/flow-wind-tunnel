@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Annotated
@@ -59,6 +61,30 @@ def _scenarios(
         err_console.print(f"[red]Cannot build synthetic customers:[/red] {exc}")
         err_console.print("See docs/VERIFY.md, step 0, for the metrics an account needs.")
         raise typer.Exit(2) from exc
+
+
+_STATUS_HINTS = {
+    401: "The API key was rejected. Check KLAVIYO_API_KEY is a private key (pk_...).",
+    403: "The key lacks a scope. Reads need flows:read, segments:read, lists:read and "
+    "metrics:read; apply also needs flows:write.",
+    429: "Klaviyo kept rate-limiting after several retries. Wait a minute and run it again.",
+}
+
+
+@contextmanager
+def _klaviyo_errors(done: list[str] | None = None) -> Iterator[None]:
+    """Turn Klaviyo failures into a short message and exit code 1 instead of a traceback."""
+    from windtunnel.klaviyo import KlaviyoError
+
+    try:
+        yield
+    except KlaviyoError as exc:
+        err_console.print(f"[red]{exc}[/red]")
+        if hint := _STATUS_HINTS.get(exc.status):
+            err_console.print(hint)
+        if done:
+            err_console.print(f"Already written before the failure: {', '.join(done)}")
+        raise typer.Exit(1) from exc
 
 
 def _seeds(text: str) -> list[int]:
@@ -261,7 +287,11 @@ def pull(
     """Read flows, segments, lists and metrics from Klaviyo (needs KLAVIYO_API_KEY). Read-only."""
     from windtunnel.klaviyo import KlaviyoClient
 
-    with KlaviyoClient() as client, console.status("Reading account...") as status:
+    with (
+        _klaviyo_errors(),
+        KlaviyoClient() as client,
+        console.status("Reading account...") as status,
+    ):
         snap = client.pull_snapshot(
             account_name, timezone, on_progress=lambda m: status.update(f"Reading {m}...")
         )
@@ -321,10 +351,12 @@ def apply(
             )
             console.print(f"  would call {target}")
         return
-    with KlaviyoClient() as client:
+    done: list[str] = []
+    with _klaviyo_errors(done), KlaviyoClient() as client:
         if mode == "patch":
             for _fid, aid, action in changed:
                 client.update_flow_action(aid, action)
+                done.append(f"action {aid}")
                 console.print(f"  patched action {aid}")
         else:
             by_id = {f.id: f for f in after.flows}
@@ -333,6 +365,7 @@ def apply(
                     f"{by_id[fid].name} [Wind Tunnel fix]", by_id[fid].definition
                 )
                 new_id = created.get("data", {}).get("id")
+                done.append(f"flow {new_id} (copy of {fid})")
                 console.print(f"  created flow {new_id} from {fid} (actions in draft)")
 
 
