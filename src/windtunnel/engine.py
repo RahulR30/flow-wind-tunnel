@@ -110,7 +110,7 @@ class SimConfig:
     # Account-level Smart Sending windows. Not exposed by the API; 16h is Klaviyo's documented
     # default for email (verify for your account). Configurable.
     smart_sending_hours: Mapping[str, float] = field(
-        default_factory=lambda: {"email": 16.0, "sms": 24.0}
+        default_factory=lambda: {"email": 16.0, "sms": 24.0, "push": 24.0}
     )
     unknown_policy: UnknownPolicy = "pass"
     include_flow_statuses: tuple[str, ...] = ("live",)
@@ -127,7 +127,7 @@ class SimConfig:
 TraceKind = Literal[
     "enter",
     "entry-blocked",
-    "exit-flow-filter",
+    "skip-action",
     "branch",
     "delay",
     "send",
@@ -191,6 +191,11 @@ class SimulationResult:
 # ---------------------------------------------------------------------------------------
 # Engine
 # ---------------------------------------------------------------------------------------
+
+# Flow-control steps that the profile filter does not gate (see _step).
+_UNGATED_ACTION_TYPES = frozenset(
+    {"time-delay", "conditional-split", "trigger-split", "multi-branch-split"}
+)
 
 _PRIORITY_STIMULUS = 0
 _PRIORITY_DATE_ENTRY = 1
@@ -552,24 +557,31 @@ class Simulator:
         run.steps += 1
         if run.steps > self.config.max_steps_per_run:
             raise SimulationError(f"Run {run.id} in flow {flow.id} exceeded max steps (cycle?)")
-        # Klaviyo re-checks the flow filter before every action; failing it exits the flow.
-        if flow.profile_filter:
+        action = flow.actions[action_id]
+        # Help center ("Understanding flow triggers and filters"): profile filters are checked
+        # before flow actions; failing one skips that action and the person moves on to the
+        # next step, where the filter is checked again. Delays and splits are not "actions"
+        # in that sense and are not gated (assumption, SEMANTICS.md).
+        if flow.profile_filter and action.type not in _UNGATED_ACTION_TYPES:
             ctx = self._ctx(profile, now, run)
             if not self._resolve(eval_filter(flow.profile_filter, ctx), ctx, f"flow:{flow.id}"):
+                self.action_hits[(flow.id, action.id)] += 1
+                reason = "flow filter"
+                if action.is_message:
+                    self.skip_reasons[(flow.id, action.id, reason)] += 1
                 self._log(
                     TraceEntry(
                         now,
                         profile.id,
-                        "exit-flow-filter",
-                        "no longer matches flow filter",
+                        "skip-send" if action.is_message else "skip-action",
+                        f"{action.label}: {reason}",
                         flow.id,
-                        action_id,
+                        action.id,
                         run.id,
                     )
                 )
-                self._finish(now, run, "exited-flow-filter")
+                self._continue(now, run, action.next)
                 return
-        action = flow.actions[action_id]
         self.action_hits[(flow.id, action.id)] += 1
         handler = {
             "time-delay": self._do_delay,
@@ -694,7 +706,11 @@ class Simulator:
         reason: str | None = None
         if not self._is_live(action):
             reason = f"message status is {action.status}"
-        elif not transactional and not profile.can_receive_marketing(channel):
+        elif not (transactional and channel == "email") and not profile.can_receive_marketing(
+            channel
+        ):
+            # Only transactional *email* may go to non-subscribers; transactional SMS still
+            # needs consent (help center, "Understanding transactional messages").
             reason = "no marketing consent"
         else:
             filters = msg.get("additional_filters")
@@ -749,14 +765,20 @@ class Simulator:
         self._continue(now, run, action.next)
 
     def _smart_sending_blocks(self, profile: ProfileState, channel: str, now: int) -> bool:
-        hours = self.config.smart_sending_hours.get(channel)
-        if not hours:
-            return False
-        cutoff = now - int(hours * 3600)
-        return any(
-            d.channel == channel and not d.transactional and cutoff <= d.time <= now
-            for d in reversed(profile.deliveries)
-        )
+        """True if a non-transactional message on ``channel`` is still inside its window.
+
+        Each delivery starts a countdown whose length is the window for its channel and
+        source ("sms:flow" / "sms:campaign" override "sms": Klaviyo has separate SMS windows
+        for campaigns and flows). Transactional messages never start one.
+        """
+        windows = self.config.smart_sending_hours
+        for d in reversed(profile.deliveries):
+            if d.channel != channel or d.transactional or d.time > now:
+                continue
+            hours = windows.get(f"{channel}:{d.source}", windows.get(channel))
+            if hours and now - d.time <= int(hours * 3600):
+                return True
+        return False
 
     def _deliver(self, delivery: Delivery) -> None:
         profile = self.profiles[delivery.profile_id]

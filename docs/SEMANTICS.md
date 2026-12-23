@@ -6,7 +6,7 @@ only as useful as it is honest about this, so every rule carries one of three la
 | Label | Meaning |
 |---|---|
 | **Spec** | Read directly from Klaviyo's published OpenAPI spec, revision `2026-10-15` ([klaviyo/openapi](https://github.com/klaviyo/openapi)). `tests/test_fixture_schema.py` validates the demo account and every generated fix against that spec. |
-| **Help center** | Described in Klaviyo help-center articles found by web search while building. The articles were not loaded directly (the build environment could not reach klaviyo.com), so re-read them before relying on these. |
+| **Help center** | Stated in a Klaviyo help-center article, read directly on 2026-12-23 and linked in the row. These describe what Klaviyo says the product does; [VERIFY.md](VERIFY.md) still tests them on a live account. |
 | **Assumption** | A modelling choice made here. Each one is listed in [VERIFY.md](VERIFY.md) with a test against a live account. |
 
 When the simulator meets something it does not model, it does **not** guess. The condition
@@ -30,7 +30,7 @@ evaluates to `UNKNOWN`, the feature is counted in `unknown_features`, and the re
 | Supported triggers: metric, list, segment, profile-property date. A live flow with a custom-object date, price-drop or low-inventory trigger cannot start in the simulation, so it is counted as an unknown feature and the result is marked inexact. | Spec (`FlowDefinition.triggers`) |
 | A flow has one trigger; extra triggers produce a parse warning and only the first is simulated. | Spec ("Only one trigger is supported") |
 | Only flows with status `live` run by default (`SimConfig.include_flow_statuses`). | Assumption |
-| Entry check order: re-entry criteria, then trigger filter (metric triggers, evaluated against the triggering event), then the flow filter. Failing any one means no entry. | Assumption (order) |
+| Entry requires the re-entry criteria, the trigger filter (metric triggers, evaluated against the triggering event) and the profile filter. Failing any one means no entry. Metric trigger filters are checked only at entry; re-entry criteria only at entry. | [Help center](https://help.klaviyo.com/hc/en-us/articles/115002779051) (what is checked); Assumption (order) |
 | Re-entry: `{unit: alltime, duration: 1}` blocks re-entry and `{alltime, 0}` allows it; `{N, hour/day/week}` allows re-entry N units after the previous entry. Missing criteria allow re-entry. | Spec (enum); Assumption (meaning of missing) |
 | List trigger: fires when a profile joins the list; joining a list it is already on does nothing. | Assumption |
 | Segment trigger: fires when a profile newly qualifies. Membership at the simulation start does not trigger. Time-based segments are re-evaluated every 6 h (`segment_refresh_hours`). | Assumption (Klaviyo's refresh timing is not published in the spec) |
@@ -42,7 +42,7 @@ evaluates to `UNKNOWN`, the feature is counted in `unknown_features`, and the re
 | Rule | Source |
 |---|---|
 | A filter's condition groups are combined with **AND**; the conditions inside a group with **OR**. | Spec |
-| The flow filter is re-checked before **every** action; a profile that no longer matches leaves the flow. | Help center |
+| The profile (flow) filter is checked again before each action. If it fails, **that action is skipped and the person moves on** to the next step, where it is checked again, so someone who qualifies later can still get a later message. Delays and splits are not gated. | [Help center](https://help.klaviyo.com/hc/en-us/articles/115002779051) ("If they fail it before an action, that action is skipped, but they can move to the next step"); Assumption (delays and splits not gated) |
 | A message's `additional_filters` are checked when the message is reached; failing them skips that message but the run continues. | Spec (field); Assumption (continue) |
 | `profile-metric` with `timeframe_filter: flow-start` counts events since *this run* entered the flow. | Spec (`SinceFlowStartDateFilter`) |
 | `profile-not-in-flow` ignores the run being evaluated. | Assumption |
@@ -74,10 +74,11 @@ send". (Spec.)
 
 | Rule | Source |
 |---|---|
-| A message with `smart_sending_enabled` (default `true`) is skipped if the profile received a non-transactional message on the **same channel** within the window. | Spec (field and default); Help center (behaviour) |
-| Windows: 16 h for email and 24 h for SMS (`SimConfig.smart_sending_hours`). Accounts can change these. | Assumption: set them to match your account |
-| A message with `smart_sending_enabled: false` always sends, and it still counts as a recent message for later Smart Sending checks. | Assumption |
-| `transactional: true` messages skip the consent and Smart Sending checks and do not start a Smart Sending window. | Assumption (and Klaviyo restricts which flows may be transactional: see rule WT002) |
+| A message with `smart_sending_enabled` (default `true`) is skipped if the profile received a non-transactional message on the **same channel** within the window. Skipped messages are not rescheduled. | Spec (field and default); [Help center](https://help.klaviyo.com/hc/en-us/articles/115002779311) (behaviour) |
+| Default windows: 16 h email, 24 h SMS, 24 h push; each channel has its own window. SMS has separate windows after a campaign and after a flow message (keys `sms:campaign` and `sms:flow` override `sms`). Accounts can change all of these in `SimConfig.smart_sending_hours`. | [Help center](https://help.klaviyo.com/hc/en-us/articles/115002779311) |
+| A message with `smart_sending_enabled: false` is never skipped by Smart Sending, and delivering it restarts the countdown. | [Help center](https://help.klaviyo.com/hc/en-us/articles/115002779311) |
+| `transactional: true` messages are never skipped by Smart Sending and do not start a window. Transactional **email** reaches profiles without marketing consent (even suppressed ones); transactional **SMS still needs SMS consent**. | [Help center](https://help.klaviyo.com/hc/en-us/articles/115002779311), [help center](https://help.klaviyo.com/hc/en-us/articles/26024442679835) |
+| Klaviyo lists abandoned cart and browse abandonment messages as promotional, allows transactional email/SMS only in metric-triggered flows (list/segment flows only through support), and never in welcome series. Rule WT002 flags transactional messages outside those cases. | [Help center](https://help.klaviyo.com/hc/en-us/articles/26024442679835) |
 | Campaigns (`CampaignSend` stimuli) reach list/segment members, respect consent and, if enabled, Smart Sending. | Assumption |
 | Every send records a `Received Email` / `Received SMS` event when the account has those metrics, so conditions on them work. | Assumption |
 
