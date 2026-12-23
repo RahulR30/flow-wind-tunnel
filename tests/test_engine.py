@@ -129,8 +129,69 @@ class TestEntryAndFilters:
         r = run(
             snap, [TrackEvent(at(0, 9), "p", M["cart"]), TrackEvent(at(0, 10), "p", M["checkout"])]
         )
+        # Help center: failing the profile filter skips the action; the run is not removed.
         assert r.deliveries == []
-        assert r.runs[0].outcome == "exited-flow-filter"
+        assert r.runs[0].outcome == "completed"
+        assert [t.detail for t in r.trace if t.kind == "skip-send"] == ["Email 2: flow filter"]
+
+    def test_profile_filter_is_checked_at_entry(self) -> None:
+        # Filter: is a member of list L1. Members get both emails; non-members never enter.
+        member = flt([{"type": "profile-group-membership", "is_member": True, "group_ids": ["L1"]}])
+        snap = snapshot(
+            metric_flow(
+                "F",
+                "cart",
+                [email("1", "d", smart=False), delay("d", "2", 4), email("2", smart=False)],
+                profile_filter=None,
+            )
+        )
+        snap.flows[0].definition["profile_filter"] = member
+        r = run(
+            snap, [TrackEvent(at(0, 9), "p", M["cart"])], profiles=[person(lists={"L1": at(0, 8)})]
+        )
+        assert len(r.deliveries) == 2  # baseline: member throughout
+        r = run(
+            snap,
+            [TrackEvent(at(0, 9), "p", M["cart"])],
+            profiles=[person()],
+        )
+        assert r.deliveries == []  # never a member: does not even enter
+
+    def test_requalifying_later_receives_later_message(self) -> None:
+        # Filter fails at the first email (opted out of marketing via property), passes later.
+        opted_in = flt(
+            [
+                {
+                    "type": "profile-property",
+                    "property": "properties['vip']",
+                    "filter": {"type": "boolean", "operator": "equals", "value": True},
+                }
+            ]
+        )
+        snap = snapshot(
+            metric_flow(
+                "F",
+                "cart",
+                [
+                    delay("d0", "1", 1),
+                    email("1", "d", smart=False),
+                    delay("d", "2", 4),
+                    email("2", smart=False),
+                ],
+            )
+        )
+        snap.flows[0].definition["profile_filter"] = opted_in
+        r = run(
+            snap,
+            [
+                TrackEvent(at(0, 9), "p", M["cart"]),
+                SetProperty(at(0, 9, 30), "p", "vip", False),
+                SetProperty(at(0, 12), "p", "vip", True),
+            ],
+            profiles=[person(properties={"vip": True})],
+        )
+        assert [d.action_id for d in r.deliveries] == ["2"]
+        assert r.runs[0].outcome == "completed"
 
     def test_reentry_alltime_once(self) -> None:
         snap = snapshot(
@@ -335,6 +396,44 @@ class TestEntryAndFilters:
 
 
 class TestSending:
+    def test_transactional_sms_still_needs_consent(self) -> None:
+        sms = {
+            "id": "1",
+            "type": "send-sms",
+            "links": {"next": None},
+            "data": {"status": "live", "message": {"body": "x", "transactional": True}},
+        }
+        snap = snapshot(metric_flow("A", "order", [sms]))
+        no_sms = person(phone_number="+16175550100")  # email subscribed, SMS never subscribed
+        r = run(snap, [TrackEvent(at(0, 9), "p", M["order"])], profiles=[no_sms])
+        assert r.deliveries == []
+        unsubscribed = ProfileState(id="p", email="p@example.com", email_consent="unsubscribed")
+        snap = snapshot(metric_flow("A", "order", [email("1", transactional=True)]))
+        r = run(snap, [TrackEvent(at(0, 9), "p", M["order"])], profiles=[unsubscribed])
+        assert len(r.deliveries) == 1  # transactional email does not need marketing consent
+
+    def test_sms_windows_by_source(self) -> None:
+        sms = {
+            "id": "1",
+            "type": "send-sms",
+            "links": {"next": None},
+            "data": {"status": "live", "message": {"body": "x", "smart_sending_enabled": True}},
+        }
+        snap = snapshot(metric_flow("A", "cart", [sms]))
+        texter = person(
+            phone_number="+16175550100", sms_consent="subscribed", lists={"L1": at(0, 0)}
+        )
+        stimuli: list[Stimulus] = [
+            CampaignSend(at(0, 8), "C", "Promo", "sms", ("L1",)),
+            TrackEvent(at(0, 12), "p", M["cart"]),
+        ]
+        r = run(
+            snap, stimuli, profiles=[texter], smart_sending_hours={"sms": 24, "sms:campaign": 2}
+        )
+        assert [d.source for d in r.deliveries] == ["campaign", "flow"]  # 4h after a campaign SMS
+        r = run(snap, stimuli, profiles=[texter], smart_sending_hours={"sms": 24})
+        assert [d.source for d in r.deliveries] == ["campaign"]
+
     def test_smart_sending_window(self) -> None:
         snap = snapshot(
             metric_flow("A", "viewed", [email("1")]), metric_flow("B", "cart", [email("2")])

@@ -223,8 +223,9 @@ Read this before trusting a number.
   responses, but not yet against a live Klaviyo account.** [docs/VERIFY.md](docs/VERIFY.md) is
   the checklist for doing that.
 - [docs/SEMANTICS.md](docs/SEMANTICS.md) labels every simulation rule as *spec*, *help center*
-  or *assumption*. The most consequential assumptions are the Smart Sending windows (16 h email,
-  24 h SMS; configurable) and the order of checks before a send.
+  (with a link to the article) or *assumption*. Smart Sending (windows, per-channel countdowns,
+  transactional exemptions) and per-step profile-filter checks follow Klaviyo's help-center
+  articles. The most consequential remaining assumption is the order of checks before a send.
 - Not modelled, and reported as unknown when present: price-drop, low-inventory and
   custom-object triggers, code actions, funnel conditions, predictive analytics, anniversary
   date filters. A/B tests are simulated as their main variant.
