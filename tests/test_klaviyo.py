@@ -349,7 +349,8 @@ def _differences(sent: Any, back: Any, path: str = "") -> list[str]:
 
 def test_sdk_models_round_trip_every_demo_and_fixed_action(demo_snapshot: Any) -> None:
     """The SDK's typed write models must not change a definition, or a fix would be corrupted."""
-    from openapi_client.models import FlowActionUpdateQuery, FlowCreateQuery
+    from openapi_client.models.flow_action_update_query import FlowActionUpdateQuery
+    from openapi_client.models.flow_create_query import FlowCreateQuery
 
     from windtunnel.analysis import Policy
     from windtunnel.cli import _start
@@ -366,10 +367,14 @@ def test_sdk_models_round_trip_every_demo_and_fixed_action(demo_snapshot: Any) -
         for flow in snap.flows:
             for action in flow.definition["actions"]:
                 body = KlaviyoClient.update_payload(str(action["id"]), action)
-                back = FlowActionUpdateQuery.from_dict(body).to_dict()
+                model = FlowActionUpdateQuery.from_dict(body)
+                assert model is not None
+                back = model.to_dict()
                 assert _differences(body, back) == [], (flow.id, action["id"])
                 checked += 1
     for flow in plan.fixed_snapshot.flows:
         body = KlaviyoClient.create_payload(flow.name, flow.definition)
-        assert _differences(body, FlowCreateQuery.from_dict(body).to_dict()) == [], flow.id
+        created = FlowCreateQuery.from_dict(body)
+        assert created is not None
+        assert _differences(body, created.to_dict()) == [], flow.id
     assert checked >= 40
