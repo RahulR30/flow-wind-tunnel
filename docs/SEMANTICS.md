@@ -1,0 +1,110 @@
+# Simulation semantics
+
+This page lists every rule the simulator follows and where each one comes from. A simulator is
+only as useful as it is honest about this, so every rule carries one of three labels:
+
+| Label | Meaning |
+|---|---|
+| **Spec** | Read directly from Klaviyo's published OpenAPI spec, revision `2026-10-15` ([klaviyo/openapi](https://github.com/klaviyo/openapi)). `tests/test_fixture_schema.py` validates the demo account and every generated fix against that spec. |
+| **Help center** | Described in Klaviyo help-center articles found by web search while building. The articles were not loaded directly (the build environment could not reach klaviyo.com), so re-read them before relying on these. |
+| **Assumption** | A modelling choice made here. Each one is listed in [VERIFY.md](VERIFY.md) with a test against a live account. |
+
+When the simulator meets something it does not model, it does **not** guess. The condition
+evaluates to `UNKNOWN`, the feature is counted in `unknown_features`, and the result is marked
+`exact: false` (see [Unknowns](#unknowns)).
+
+## Time
+
+- Every simulation is a discrete-event simulation over `[start, start + days)`. Events at the same
+  timestamp are processed in a fixed order: incoming stimuli (events, list joins, property
+  changes, campaigns), then date-trigger entries, then flow steps, then periodic segment
+  re-evaluation. Ties within a class keep insertion order. The same input always produces the
+  same output (property-tested).
+- Times are stored as UTC seconds. Delays and date triggers are computed in the **profile's**
+  timezone.
+
+## Triggers and entry
+
+| Rule | Source |
+|---|---|
+| Supported triggers: metric, list, segment, profile-property date. A live flow with a custom-object date, price-drop or low-inventory trigger cannot start in the simulation, so it is counted as an unknown feature and the result is marked inexact. | Spec (`FlowDefinition.triggers`) |
+| A flow has one trigger; extra triggers produce a parse warning and only the first is simulated. | Spec ("Only one trigger is supported") |
+| Only flows with status `live` run by default (`SimConfig.include_flow_statuses`). | Assumption |
+| Entry check order: re-entry criteria, then trigger filter (metric triggers, evaluated against the triggering event), then the flow filter. Failing any one means no entry. | Assumption (order) |
+| Re-entry: `{unit: alltime, duration: 1}` blocks re-entry and `{alltime, 0}` allows it; `{N, hour/day/week}` allows re-entry N units after the previous entry. Missing criteria allow re-entry. | Spec (enum); Assumption (meaning of missing) |
+| List trigger: fires when a profile joins the list; joining a list it is already on does nothing. | Assumption |
+| Segment trigger: fires when a profile newly qualifies. Membership at the simulation start does not trigger. Time-based segments are re-evaluated every 6 h (`segment_refresh_hours`). | Assumption (Klaviyo's refresh timing is not published in the spec) |
+| Events loaded as *history* (before the start) never trigger flows; they only feed conditions. | Design choice |
+| Date trigger: fires `timedelta_value_before_date` days/weeks/months before the date, at `trigger_time` in the trigger's `timezone` (`"profile"` = the profile's own), repeating per `recurrence_frequency`. Changing the date property reschedules. `trigger_days` is reported as unknown. | Spec (fields); Assumption (meaning of `trigger_days`, behaviour on 29 Feb) |
+
+## Filters and conditions
+
+| Rule | Source |
+|---|---|
+| A filter's condition groups are combined with **AND**; the conditions inside a group with **OR**. | Spec |
+| The flow filter is re-checked before **every** action; a profile that no longer matches leaves the flow. | Help center |
+| A message's `additional_filters` are checked when the message is reached; failing them skips that message but the run continues. | Spec (field); Assumption (continue) |
+| `profile-metric` with `timeframe_filter: flow-start` counts events since *this run* entered the flow. | Spec (`SinceFlowStartDateFilter`) |
+| `profile-not-in-flow` ignores the run being evaluated. | Assumption |
+| `profile-sample` is a deterministic hash of profile id + flow id, so a profile always lands in the same split. | Assumption (Klaviyo's sampling is random but sticky; the effect on aggregates is the same) |
+| Email consent `never_subscribed` counts as able to receive marketing; `unsubscribed` and `suppressed` do not. SMS needs `subscribed`. | Spec (consent schema) |
+| A missing property fails positive string tests (`equals`, `contains`...) and passes negative ones (`not-equals`...). | Assumption |
+| Funnel metric conditions, anniversary/calendar date filters, predictive-analytics conditions and consent-method filters are not modelled (UNKNOWN). | n/a |
+
+## Actions
+
+| Action | Simulated as | Source |
+|---|---|---|
+| `time-delay` | Waits `value` minutes/hours (absolute) or days (calendar days, so 9:00 stays 9:00 across DST), then advances to `delay_until_time`, then to the next allowed weekday in `delay_until_weekdays`. | Spec (fields); Assumption (calendar days across DST, order of steps) |
+| `conditional-split` | Evaluates `profile_filter` now; follows `next_if_true` / `next_if_false`. | Spec |
+| `trigger-split` | Evaluates `trigger_filter` against the event that started the run. | Spec |
+| `multi-branch-split` | Branches are tried in order and the first whose filter matches is taken; an else-branch matches anything. If nothing matches, the run ends. | Spec (fields); Assumption (first match wins; ending when nothing matches) |
+| `send-email` / `send-sms` / `send-push-notification` / `send-whatsapp` | Sends if, in order: the action's status is `live`; the profile can receive marketing on that channel (unless transactional); `additional_filters` pass; Smart Sending does not block. Otherwise the skip and its reason are recorded. | Spec (fields, status default `draft`); Assumption (order of checks) |
+| `ab-test` | Simulated as its main variant (`main_action`). Variant differences are ignored. | Assumption |
+| `update-profile` | Applies `profile_operations` (set/delete), then re-evaluates segments, which can start segment-triggered flows. | Spec (fields) |
+| `list-update` | `on_execution: true` adds to `list_id` (which can start list-triggered flows); `false` removes. | Spec (fields); **Assumption** (the spec says the flag picks add or remove, but not which value is which) |
+| `send-webhook`, `send-internal-alert` | Logged; no effect on the profile. | Design choice |
+| Anything else (`code`, `target-date`, `countdown-delay`, back-in-stock delay...) | Passed through and counted as unknown. Unsupported *branching* actions end the run, because the branch cannot be chosen honestly. | n/a |
+
+Action status: only `live` actions send. `draft`, `manual` and `disabled` messages are skipped
+with that reason. The spec's default status is `draft`, so a missing status means "does not
+send". (Spec.)
+
+## Smart Sending and transactional messages
+
+| Rule | Source |
+|---|---|
+| A message with `smart_sending_enabled` (default `true`) is skipped if the profile received a non-transactional message on the **same channel** within the window. | Spec (field and default); Help center (behaviour) |
+| Windows: 16 h for email and 24 h for SMS (`SimConfig.smart_sending_hours`). Accounts can change these. | Assumption: set them to match your account |
+| A message with `smart_sending_enabled: false` always sends, and it still counts as a recent message for later Smart Sending checks. | Assumption |
+| `transactional: true` messages skip the consent and Smart Sending checks and do not start a Smart Sending window. | Assumption (and Klaviyo restricts which flows may be transactional: see rule WT002) |
+| Campaigns (`CampaignSend` stimuli) reach list/segment members, respect consent and, if enabled, Smart Sending. | Assumption |
+| Every send records a `Received Email` / `Received SMS` event when the account has those metrics, so conditions on them work. | Assumption |
+
+## Analysis definitions
+
+These are definitions, not claims about Klaviyo, and they are adjustable in `analysis.Policy`.
+
+- **Pressure:** the largest number of messages a profile received in any rolling 24 h window. A
+  profile is *over threshold* at 3 or more. Transactional messages count by default, because the
+  customer still receives them.
+- **High-intent suppression:** Smart Sending skipped a message from a flow triggered by a
+  higher-intent metric (Viewed Product < Added to Cart < Started Checkout), the message that
+  blocked it came from lower- or no-intent mail, **and** the customer had not placed an order
+  since entering the flow. The last condition matters: without it, most "suppressed checkout
+  reminders" are customers who had already bought.
+- **Post-conversion send:** a message from a flow triggered by an intent metric, delivered after
+  the customer placed an order during that run.
+
+## Unknowns
+
+`SimConfig.unknown_policy` decides how an UNKNOWN filter result counts: `"pass"` (the default)
+treats it as matching and `"fail"` as not matching. Running both gives an upper and a lower
+bound. Every report states whether the result is exact and lists the features involved.
+
+## Comparisons
+
+`compare` and the MCP tool `simulate_change` replay the **same** synthetic customers and the
+same events against the original and the changed account (common random numbers). Differences
+are reported per seed, and a verdict such as "worse on every seed" appears only when every seed
+agrees.

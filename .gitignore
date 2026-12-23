@@ -1,0 +1,23 @@
+# Python / tooling
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.hypothesis/
+.coverage
+htmlcov/
+dist/
+build/
+
+# Secrets: the API key belongs in the environment, never in a file in this repo
+.env
+.env.*
+
+# Generated output and pulled account data (may contain your store's flow content)
+*.html
+!src/windtunnel/templates/*.html.j2
+snapshot*.json
+fixed-snapshot*.json
+reports/

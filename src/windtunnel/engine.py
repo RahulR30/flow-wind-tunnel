@@ -1,0 +1,1001 @@
+"""Deterministic discrete-event simulator for Klaviyo flows.
+
+The engine replays a scenario (synthetic profiles + their timestamped behaviour) through every
+flow in an account snapshot on a single fast-forwarded clock, so interactions *between* flows
+(shared Smart Sending windows, overlapping triggers, campaigns) are visible.
+
+Guarantees:
+* Determinism: identical inputs produce identical outputs (stable heap ordering, seeded
+  sampling, no wall-clock or unordered-set iteration in decision paths).
+* Explainability: every decision (entry, skip, branch, send, suppression, exit) is recorded
+  in a trace with the reason.
+* Honesty: unmodeled features are resolved by an explicit policy and tallied, never hidden.
+
+The modeled semantics, with the source for each rule, are listed in docs/SEMANTICS.md.
+"""
+
+from __future__ import annotations
+
+import copy
+import heapq
+from collections import Counter
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from typing import Any, Literal
+from zoneinfo import ZoneInfo
+
+from windtunnel.conditions import EvalContext, Tri, eval_filter
+from windtunnel.model import Action, Flow, parse_flow
+from windtunnel.snapshot import AccountSnapshot
+from windtunnel.state import Delivery, EmailConsent, Event, ProfileState, SmsConsent
+
+UnknownPolicy = Literal["pass", "fail"]
+
+DELAY_UNIT_SECONDS = {"minutes": 60, "hours": 3600, "days": 86400}
+WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+
+
+class SimulationError(RuntimeError):
+    pass
+
+
+# ---------------------------------------------------------------------------------------
+# Scenario inputs
+# ---------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class TrackEvent:
+    time: int
+    profile_id: str
+    metric_id: str
+    properties: Mapping[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class AddToList:
+    time: int
+    profile_id: str
+    list_id: str
+
+
+@dataclass(frozen=True, slots=True)
+class SetProperty:
+    time: int
+    profile_id: str
+    key: str
+    value: Any
+
+
+@dataclass(frozen=True, slots=True)
+class SetConsent:
+    time: int
+    profile_id: str
+    channel: Literal["email", "sms"]
+    status: str
+
+
+@dataclass(frozen=True, slots=True)
+class CampaignSend:
+    time: int
+    campaign_id: str
+    label: str
+    channel: Literal["email", "sms"]
+    audience_ids: tuple[str, ...]  # list or segment ids
+    excluded_ids: tuple[str, ...] = ()
+    smart_sending: bool = True
+
+
+Stimulus = TrackEvent | AddToList | SetProperty | SetConsent | CampaignSend
+
+
+@dataclass(slots=True)
+class Scenario:
+    profiles: list[ProfileState]
+    stimuli: list[Stimulus]
+    history: list[TrackEvent] = field(default_factory=list)  # pre-start events: no triggers
+    description: str = ""
+
+
+# ---------------------------------------------------------------------------------------
+# Configuration and results
+# ---------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class SimConfig:
+    start: int
+    days: int = 30
+    # Account-level Smart Sending windows. Not exposed by the API; 16h is Klaviyo's documented
+    # default for email (verify for your account). Configurable.
+    smart_sending_hours: Mapping[str, float] = field(
+        default_factory=lambda: {"email": 16.0, "sms": 24.0}
+    )
+    unknown_policy: UnknownPolicy = "pass"
+    include_flow_statuses: tuple[str, ...] = ("live",)
+    # Treat draft/manual message actions as live ("what happens if I turn this on?").
+    treat_all_actions_as_live: bool = False
+    segment_refresh_hours: float = 6.0
+    max_steps_per_run: int = 1000
+
+    @property
+    def end(self) -> int:
+        return self.start + self.days * 86400
+
+
+TraceKind = Literal[
+    "enter",
+    "entry-blocked",
+    "exit-flow-filter",
+    "branch",
+    "delay",
+    "send",
+    "skip-send",
+    "side-effect",
+    "update-profile",
+    "unsupported",
+    "complete",
+    "campaign-send",
+    "campaign-skip",
+    "segment-join",
+    "segment-leave",
+]
+
+
+@dataclass(frozen=True, slots=True)
+class TraceEntry:
+    time: int
+    profile_id: str
+    kind: TraceKind
+    detail: str
+    flow_id: str | None = None
+    action_id: str | None = None
+    run_id: int | None = None
+
+
+@dataclass(slots=True)
+class Run:
+    id: int
+    flow_id: str
+    profile_id: str
+    entered_at: int
+    trigger_event: Event | None
+    steps: int = 0
+    done: bool = False
+    outcome: str = "running"
+
+
+@dataclass(slots=True)
+class SimulationResult:
+    config: SimConfig
+    snapshot: AccountSnapshot
+    flows: dict[str, Flow]
+    profiles: dict[str, ProfileState]
+    deliveries: list[Delivery]
+    trace: list[TraceEntry]
+    runs: list[Run]
+    action_hits: Counter[tuple[str, str]]
+    branch_hits: Counter[tuple[str, str, str]]
+    skip_reasons: Counter[tuple[str, str, str]]  # (flow, action, reason)
+    unknown_features: Counter[tuple[str, str]]  # (scope, feature)
+
+    def trace_for(self, profile_id: str) -> list[TraceEntry]:
+        return [t for t in self.trace if t.profile_id == profile_id]
+
+    @property
+    def is_exact(self) -> bool:
+        return not self.unknown_features
+
+
+# ---------------------------------------------------------------------------------------
+# Engine
+# ---------------------------------------------------------------------------------------
+
+_PRIORITY_STIMULUS = 0
+_PRIORITY_DATE_ENTRY = 1
+_PRIORITY_STEP = 2
+_PRIORITY_SEGMENT_TICK = 3
+
+
+class Simulator:
+    def __init__(
+        self,
+        snapshot: AccountSnapshot,
+        config: SimConfig,
+        flow_overrides: Mapping[str, Flow] | None = None,
+    ) -> None:
+        self.snapshot = snapshot
+        self.config = config
+        flows = {f.id: parse_flow(f) for f in snapshot.flows}
+        if flow_overrides:
+            flows.update(flow_overrides)
+        self.flows = flows
+        self.active_flows = [f for f in flows.values() if f.status in config.include_flow_statuses]
+        self.segments = {s.id: s.definition for s in snapshot.segments}
+        self.received_metric = {
+            "email": snapshot.metric_id("Received Email"),
+            "sms": snapshot.metric_id("Received SMS"),
+        }
+        self._time_sensitive_segments = [
+            sid for sid, d in self.segments.items() if d and _is_time_sensitive(d)
+        ]
+
+    # -- public -----------------------------------------------------------------------
+    def run(self, scenario: Scenario) -> SimulationResult:
+        # Profiles are mutated during a run; copy them so one Scenario can be replayed
+        # against several flow variants (before/after comparisons with common inputs).
+        self.profiles: dict[str, ProfileState] = {}
+        for p in scenario.profiles:
+            if p.id in self.profiles:
+                raise SimulationError(f"Duplicate profile id {p.id}")
+            self.profiles[p.id] = copy.deepcopy(p)
+        self.deliveries: list[Delivery] = []
+        self.trace: list[TraceEntry] = []
+        self.runs: list[Run] = []
+        self.action_hits: Counter[tuple[str, str]] = Counter()
+        self.branch_hits: Counter[tuple[str, str, str]] = Counter()
+        self.skip_reasons: Counter[tuple[str, str, str]] = Counter()
+        self.unknown_features: Counter[tuple[str, str]] = Counter()
+        self._queue: list[tuple[int, int, int, Any]] = []
+        self._seq = 0
+        self._event_seq = 0
+        self._date_versions: dict[tuple[str, str], int] = {}
+
+        start, end = self.config.start, self.config.end
+        for flow in self.active_flows:
+            if flow.trigger is None or flow.trigger.kind == "unsupported":
+                # The flow can never start here, which would silently understate its sends.
+                kind = flow.trigger.raw.get("type") if flow.trigger else "none"
+                detail = flow.trigger.raw.get("date_field_type") if flow.trigger else None
+                label = f"trigger:{kind}" + (f":{detail}" if detail else "")
+                self.unknown_features[(f"flow:{flow.id}", label)] += 1
+        for h in sorted(scenario.history, key=lambda e: (e.time, e.profile_id)):
+            if h.time >= start:
+                raise SimulationError("History events must precede the simulation start.")
+            self._profile(h.profile_id).add_event(self._make_event(h))
+        for p in self.profiles.values():  # initial segment membership never triggers flows
+            self._refresh_segments(p, start, fire_triggers=False)
+            self._schedule_date_triggers(p, start)
+        for s in scenario.stimuli:
+            if start <= s.time < end:
+                self._push(s.time, _PRIORITY_STIMULUS, s)
+        if self._time_sensitive_segments:
+            step = max(1, int(self.config.segment_refresh_hours * 3600))
+            for t in range(start + step, end, step):
+                self._push(t, _PRIORITY_SEGMENT_TICK, "segment-tick")
+
+        while self._queue:
+            time, _, _, item = heapq.heappop(self._queue)
+            if time >= end:
+                break
+            self._dispatch(time, item)
+
+        for r in self.runs:
+            if not r.done:
+                r.outcome = "in-progress-at-horizon"
+        return SimulationResult(
+            config=self.config,
+            snapshot=self.snapshot,
+            flows=self.flows,
+            profiles=self.profiles,
+            deliveries=sorted(self.deliveries, key=lambda d: (d.time, d.profile_id)),
+            trace=self.trace,
+            runs=self.runs,
+            action_hits=self.action_hits,
+            branch_hits=self.branch_hits,
+            skip_reasons=self.skip_reasons,
+            unknown_features=self.unknown_features,
+        )
+
+    # -- queue ------------------------------------------------------------------------
+    def _push(self, time: int, priority: int, item: Any) -> None:
+        self._seq += 1
+        heapq.heappush(self._queue, (time, priority, self._seq, item))
+
+    def _dispatch(self, now: int, item: Any) -> None:
+        if isinstance(item, TrackEvent):
+            self._on_track(now, item)
+        elif isinstance(item, AddToList):
+            self._on_list_add(now, item.profile_id, item.list_id)
+        elif isinstance(item, SetProperty):
+            self._on_set_property(now, item)
+        elif isinstance(item, SetConsent):
+            self._on_set_consent(now, item)
+        elif isinstance(item, CampaignSend):
+            self._on_campaign(now, item)
+        elif isinstance(item, tuple) and item and item[0] == "step":
+            _, run_id, action_id = item
+            self._step(now, self.runs[run_id], action_id)
+        elif isinstance(item, tuple) and item and item[0] == "date-entry":
+            _, flow_id, profile_id, version = item
+            self._on_date_entry(now, flow_id, profile_id, version)
+        elif item == "segment-tick":
+            for p in self.profiles.values():
+                self._refresh_segments(
+                    p, now, fire_triggers=True, only=self._time_sensitive_segments
+                )
+        else:  # pragma: no cover - defensive
+            raise SimulationError(f"Unknown queue item {item!r}")
+
+    # -- helpers ----------------------------------------------------------------------
+    def _profile(self, profile_id: str) -> ProfileState:
+        try:
+            return self.profiles[profile_id]
+        except KeyError as exc:
+            raise SimulationError(f"Stimulus references unknown profile {profile_id}") from exc
+
+    def _make_event(self, s: TrackEvent) -> Event:
+        self._event_seq += 1
+        return Event(
+            time=s.time, metric_id=s.metric_id, properties=dict(s.properties), seq=self._event_seq
+        )
+
+    def _log(self, entry: TraceEntry) -> None:
+        self.trace.append(entry)
+
+    def _resolve(self, verdict: Tri, ctx: EvalContext, scope: str) -> bool:
+        for feature in sorted(ctx.unknown_features):
+            self.unknown_features[(scope, feature)] += 1
+        ctx.unknown_features.clear()
+        if verdict is Tri.UNKNOWN:
+            return self.config.unknown_policy == "pass"
+        return verdict is Tri.TRUE
+
+    def _ctx(
+        self, profile: ProfileState, now: int, run: Run | None = None, flow_id: str | None = None
+    ) -> EvalContext:
+        return EvalContext(
+            profile=profile,
+            now=now,
+            flow_id=run.flow_id if run else flow_id,
+            run_entered_at=run.entered_at if run else None,
+            trigger_event=run.trigger_event if run else None,
+        )
+
+    # -- stimuli ----------------------------------------------------------------------
+    def _on_track(self, now: int, s: TrackEvent) -> None:
+        profile = self._profile(s.profile_id)
+        event = self._make_event(s)
+        profile.add_event(event)
+        self._refresh_segments(profile, now, fire_triggers=True)
+        for flow in self.active_flows:
+            trig = flow.trigger
+            if trig and trig.kind == "metric" and trig.ref_id == s.metric_id:
+                self._try_enter(now, flow, profile, trigger_event=event)
+
+    def _on_list_add(self, now: int, profile_id: str, list_id: str) -> None:
+        profile = self._profile(profile_id)
+        if list_id in profile.lists:
+            return  # already a member: Klaviyo does not re-trigger list flows
+        profile.lists[list_id] = now
+        self._refresh_segments(profile, now, fire_triggers=True)
+        for flow in self.active_flows:
+            trig = flow.trigger
+            if trig and trig.kind == "list" and trig.ref_id == list_id:
+                self._try_enter(now, flow, profile)
+
+    def _on_set_property(self, now: int, s: SetProperty) -> None:
+        profile = self._profile(s.profile_id)
+        profile.properties[s.key] = s.value
+        self._refresh_segments(profile, now, fire_triggers=True)
+        self._schedule_date_triggers(profile, now, changed_key=s.key)
+
+    def _on_set_consent(self, now: int, s: SetConsent) -> None:
+        profile = self._profile(s.profile_id)
+        if s.channel == "email":
+            profile.email_consent = _as_email_consent(s.status)
+        else:
+            profile.sms_consent = _as_sms_consent(s.status)
+        self._refresh_segments(profile, now, fire_triggers=True)
+
+    def _on_campaign(self, now: int, c: CampaignSend) -> None:
+        for profile in sorted(self.profiles.values(), key=lambda p: p.id):
+            in_audience = any(g in profile.lists or g in profile.segments for g in c.audience_ids)
+            excluded = any(g in profile.lists or g in profile.segments for g in c.excluded_ids)
+            if not in_audience or excluded:
+                continue
+            reason = None
+            if not profile.can_receive_marketing(c.channel):
+                reason = "no marketing consent"
+            elif c.smart_sending and self._smart_sending_blocks(profile, c.channel, now):
+                reason = "Smart Sending"
+            if reason:
+                self._log(TraceEntry(now, profile.id, "campaign-skip", f"{c.label}: {reason}"))
+                continue
+            self._deliver(
+                Delivery(now, profile.id, c.channel, "campaign", c.campaign_id, None, c.label)
+            )
+            self._log(TraceEntry(now, profile.id, "campaign-send", c.label))
+
+    # -- segments ---------------------------------------------------------------------
+    def _refresh_segments(
+        self,
+        profile: ProfileState,
+        now: int,
+        *,
+        fire_triggers: bool,
+        only: Sequence[str] | None = None,
+    ) -> None:
+        segment_ids = only if only is not None else list(self.segments)
+        for seg_id in segment_ids:
+            definition = self.segments.get(seg_id)
+            if definition is None:
+                continue
+            ctx = self._ctx(profile, now)
+            member = self._resolve(eval_filter(definition, ctx), ctx, f"segment:{seg_id}")
+            was_member = seg_id in profile.segments
+            if member and not was_member:
+                profile.segments[seg_id] = now
+                if fire_triggers:
+                    self._log(
+                        TraceEntry(
+                            now, profile.id, "segment-join", self.snapshot.segment_name(seg_id)
+                        )
+                    )
+                    for flow in self.active_flows:
+                        trig = flow.trigger
+                        if trig and trig.kind == "segment" and trig.ref_id == seg_id:
+                            self._try_enter(now, flow, profile)
+            elif not member and was_member:
+                del profile.segments[seg_id]
+                if fire_triggers:
+                    self._log(
+                        TraceEntry(
+                            now, profile.id, "segment-leave", self.snapshot.segment_name(seg_id)
+                        )
+                    )
+
+    # -- date triggers ----------------------------------------------------------------
+    def _schedule_date_triggers(
+        self, profile: ProfileState, now: int, changed_key: str | None = None
+    ) -> None:
+        for flow in self.active_flows:
+            trig = flow.trigger
+            if not trig or trig.kind != "date" or not trig.date_property:
+                continue
+            key = trig.date_property
+            bare = (
+                key[len("properties[") : -1].strip("'\"") if key.startswith("properties[") else key
+            )
+            if changed_key is not None and changed_key not in (key, bare):
+                continue
+            version = self._date_versions.get((flow.id, profile.id), 0) + 1
+            self._date_versions[(flow.id, profile.id)] = version
+            raw_value = profile.get_property(key)
+            tz_name = profile.timezone if trig.timezone in (None, "profile") else trig.timezone
+            if trig.trigger_days:
+                self.unknown_features[(f"flow:{flow.id}", "date-trigger:trigger_days")] += 1
+            for fire_at in _date_trigger_times(
+                raw_value,
+                trig.offset_value,
+                trig.offset_unit,
+                trig.recurrence,
+                tz_name,
+                now,
+                self.config.end,
+                trigger_time=trig.trigger_time,
+            ):
+                self._push(
+                    fire_at, _PRIORITY_DATE_ENTRY, ("date-entry", flow.id, profile.id, version)
+                )
+
+    def _on_date_entry(self, now: int, flow_id: str, profile_id: str, version: int) -> None:
+        if self._date_versions.get((flow_id, profile_id)) != version:
+            return  # the date property changed after this entry was scheduled
+        self._try_enter(now, self.flows[flow_id], self._profile(profile_id))
+
+    # -- flow entry -------------------------------------------------------------------
+    def _reentry_allows(self, flow: Flow, profile: ProfileState, now: int) -> bool:
+        entries = profile.flow_entries.get(flow.id, [])
+        if not entries:
+            return True
+        unit, duration = flow.reentry_unit, flow.reentry_duration
+        if unit is None or duration is None:
+            return True  # assumption: unspecified re-entry allows re-entry (SEMANTICS.md)
+        if unit == "alltime":
+            return duration == 0
+        span = {"hour": 3600, "day": 86400, "week": 7 * 86400}.get(unit)
+        if span is None:
+            self.unknown_features[(f"flow:{flow.id}", f"reentry:{unit}")] += 1
+            return True
+        return now - entries[-1] >= duration * span
+
+    def _try_enter(
+        self, now: int, flow: Flow, profile: ProfileState, trigger_event: Event | None = None
+    ) -> None:
+        scope = f"flow:{flow.id}"
+        if not self._reentry_allows(flow, profile, now):
+            self._log(TraceEntry(now, profile.id, "entry-blocked", "re-entry criteria", flow.id))
+            return
+        trig = flow.trigger
+        if trig and trig.trigger_filter:
+            ctx = self._ctx(profile, now, flow_id=flow.id)
+            ctx.trigger_event = trigger_event
+            if not self._resolve(eval_filter(trig.trigger_filter, ctx), ctx, scope):
+                self._log(TraceEntry(now, profile.id, "entry-blocked", "trigger filter", flow.id))
+                return
+        if flow.profile_filter:
+            ctx = self._ctx(profile, now, flow_id=flow.id)
+            ctx.trigger_event = trigger_event
+            ctx.run_entered_at = now
+            if not self._resolve(eval_filter(flow.profile_filter, ctx), ctx, scope):
+                self._log(TraceEntry(now, profile.id, "entry-blocked", "flow filter", flow.id))
+                return
+        run = Run(len(self.runs), flow.id, profile.id, now, trigger_event)
+        self.runs.append(run)
+        profile.flow_entries.setdefault(flow.id, []).append(now)
+        profile.active_runs[flow.id] = profile.active_runs.get(flow.id, 0) + 1
+        self._log(TraceEntry(now, profile.id, "enter", flow.name, flow.id, run_id=run.id))
+        if flow.entry_action_id is None:
+            self._finish(now, run, "completed")
+            return
+        self._push(now, _PRIORITY_STEP, ("step", run.id, flow.entry_action_id))
+
+    def _finish(self, now: int, run: Run, outcome: str) -> None:
+        run.done = True
+        run.outcome = outcome
+        profile = self.profiles[run.profile_id]
+        profile.active_runs[run.flow_id] = max(0, profile.active_runs.get(run.flow_id, 1) - 1)
+        if outcome == "completed":
+            self._log(TraceEntry(now, run.profile_id, "complete", "", run.flow_id, run_id=run.id))
+
+    # -- action execution -------------------------------------------------------------
+    def _step(self, now: int, run: Run, action_id: str | None) -> None:
+        if run.done:
+            return
+        flow = self.flows[run.flow_id]
+        profile = self.profiles[run.profile_id]
+        if action_id is None or action_id not in flow.actions:
+            self._finish(now, run, "completed")
+            return
+        run.steps += 1
+        if run.steps > self.config.max_steps_per_run:
+            raise SimulationError(f"Run {run.id} in flow {flow.id} exceeded max steps (cycle?)")
+        # Klaviyo re-checks the flow filter before every action; failing it exits the flow.
+        if flow.profile_filter:
+            ctx = self._ctx(profile, now, run)
+            if not self._resolve(eval_filter(flow.profile_filter, ctx), ctx, f"flow:{flow.id}"):
+                self._log(
+                    TraceEntry(
+                        now,
+                        profile.id,
+                        "exit-flow-filter",
+                        "no longer matches flow filter",
+                        flow.id,
+                        action_id,
+                        run.id,
+                    )
+                )
+                self._finish(now, run, "exited-flow-filter")
+                return
+        action = flow.actions[action_id]
+        self.action_hits[(flow.id, action.id)] += 1
+        handler = {
+            "time-delay": self._do_delay,
+            "conditional-split": self._do_conditional_split,
+            "trigger-split": self._do_trigger_split,
+            "multi-branch-split": self._do_multi_branch,
+            "update-profile": self._do_update_profile,
+            "list-update": self._do_list_update,
+            "send-webhook": self._do_side_effect,
+            "send-internal-alert": self._do_side_effect,
+        }.get(action.type)
+        if action.is_message:
+            self._do_send(now, run, flow, profile, action)
+        elif handler is not None:
+            handler(now, run, flow, profile, action)
+        else:
+            self._do_unsupported(now, run, flow, profile, action)
+
+    def _continue(self, now: int, run: Run, next_id: str | None) -> None:
+        if next_id is None:
+            self._finish(now, run, "completed")
+        else:
+            self._push(now, _PRIORITY_STEP, ("step", run.id, next_id))
+
+    def _do_delay(
+        self, now: int, run: Run, flow: Flow, profile: ProfileState, action: Action
+    ) -> None:
+        data = action.data
+        if data.get("secondary_value") is not None:
+            self.unknown_features[(f"flow:{flow.id}", "time-delay:secondary_value")] += 1
+        tz_name = str(data.get("timezone") or "profile")
+        tz = ZoneInfo(profile.timezone if tz_name == "profile" else tz_name)
+        resume = compute_delay(
+            now,
+            int(data.get("value") or 0),
+            str(data.get("unit") or "days"),
+            tz,
+            until_time=data.get("delay_until_time"),
+            weekdays=data.get("delay_until_weekdays"),
+        )
+        self._log(
+            TraceEntry(
+                now,
+                profile.id,
+                "delay",
+                f"wait until {_fmt(resume, tz)}",
+                flow.id,
+                action.id,
+                run.id,
+            )
+        )
+        self._push(resume, _PRIORITY_STEP, ("step", run.id, action.next))
+
+    def _do_conditional_split(
+        self, now: int, run: Run, flow: Flow, profile: ProfileState, action: Action
+    ) -> None:
+        ctx = self._ctx(profile, now, run)
+        result = self._resolve(
+            eval_filter(action.data.get("profile_filter"), ctx), ctx, f"flow:{flow.id}"
+        )
+        branch = "yes" if result else "no"
+        self.branch_hits[(flow.id, action.id, branch)] += 1
+        self._log(
+            TraceEntry(
+                now,
+                profile.id,
+                "branch",
+                f"conditional split -> {branch}",
+                flow.id,
+                action.id,
+                run.id,
+            )
+        )
+        self._continue(now, run, action.next_if_true if result else action.next_if_false)
+
+    def _do_trigger_split(
+        self, now: int, run: Run, flow: Flow, profile: ProfileState, action: Action
+    ) -> None:
+        ctx = self._ctx(profile, now, run)
+        result = self._resolve(
+            eval_filter(action.data.get("trigger_filter"), ctx), ctx, f"flow:{flow.id}"
+        )
+        branch = "yes" if result else "no"
+        self.branch_hits[(flow.id, action.id, branch)] += 1
+        self._log(
+            TraceEntry(
+                now, profile.id, "branch", f"trigger split -> {branch}", flow.id, action.id, run.id
+            )
+        )
+        self._continue(now, run, action.next_if_true if result else action.next_if_false)
+
+    def _do_multi_branch(
+        self, now: int, run: Run, flow: Flow, profile: ProfileState, action: Action
+    ) -> None:
+        chosen = None
+        for branch in action.branches:
+            if branch.is_else:
+                chosen = branch
+                break
+            ctx = self._ctx(profile, now, run)
+            if self._resolve(eval_filter(branch.filter, ctx), ctx, f"flow:{flow.id}"):
+                chosen = branch
+                break
+        name = chosen.branch_id if chosen else "none"
+        self.branch_hits[(flow.id, action.id, name)] += 1
+        self._log(
+            TraceEntry(
+                now, profile.id, "branch", f"multi-branch -> {name}", flow.id, action.id, run.id
+            )
+        )
+        self._continue(now, run, chosen.next if chosen else None)
+
+    def _is_live(self, action: Action) -> bool:
+        return self.config.treat_all_actions_as_live or action.status == "live"
+
+    def _do_send(
+        self, now: int, run: Run, flow: Flow, profile: ProfileState, action: Action
+    ) -> None:
+        channel = action.channel or "unknown"
+        msg = action.message
+        transactional = bool(msg.get("transactional", False))
+        reason: str | None = None
+        if not self._is_live(action):
+            reason = f"message status is {action.status}"
+        elif not transactional and not profile.can_receive_marketing(channel):
+            reason = "no marketing consent"
+        else:
+            filters = msg.get("additional_filters")
+            if filters:
+                ctx = self._ctx(profile, now, run)
+                if not self._resolve(eval_filter(filters, ctx), ctx, f"flow:{flow.id}"):
+                    reason = "message filter"
+            if (
+                reason is None
+                and not transactional
+                and msg.get("smart_sending_enabled", True)
+                and self._smart_sending_blocks(profile, channel, now)
+            ):
+                reason = "Smart Sending"
+        if reason is not None:
+            self.skip_reasons[(flow.id, action.id, reason)] += 1
+            self._log(
+                TraceEntry(
+                    now,
+                    profile.id,
+                    "skip-send",
+                    f"{action.label}: {reason}",
+                    flow.id,
+                    action.id,
+                    run.id,
+                )
+            )
+        else:
+            self._deliver(
+                Delivery(
+                    now,
+                    profile.id,
+                    channel,
+                    "flow",
+                    flow.id,
+                    action.id,
+                    action.label,
+                    transactional,
+                )
+            )
+            self._log(
+                TraceEntry(
+                    now,
+                    profile.id,
+                    "send",
+                    f"{channel}: {action.label}",
+                    flow.id,
+                    action.id,
+                    run.id,
+                )
+            )
+        self._continue(now, run, action.next)
+
+    def _smart_sending_blocks(self, profile: ProfileState, channel: str, now: int) -> bool:
+        hours = self.config.smart_sending_hours.get(channel)
+        if not hours:
+            return False
+        cutoff = now - int(hours * 3600)
+        return any(
+            d.channel == channel and not d.transactional and cutoff <= d.time <= now
+            for d in reversed(profile.deliveries)
+        )
+
+    def _deliver(self, delivery: Delivery) -> None:
+        profile = self.profiles[delivery.profile_id]
+        profile.deliveries.append(delivery)
+        self.deliveries.append(delivery)
+        metric_id = self.received_metric.get(delivery.channel)
+        if metric_id:
+            self._event_seq += 1
+            profile.add_event(
+                Event(delivery.time, metric_id, {"$message": delivery.label}, self._event_seq)
+            )
+
+    def _do_update_profile(
+        self, now: int, run: Run, flow: Flow, profile: ProfileState, action: Action
+    ) -> None:
+        if self._is_live(action):
+            for op in action.data.get("profile_operations") or []:
+                key = op.get("property_key")
+                if not key:
+                    continue
+                if op.get("operator") == "delete":
+                    profile.properties.pop(str(key), None)
+                else:
+                    profile.properties[str(key)] = op.get("property_value")
+                self._log(
+                    TraceEntry(
+                        now,
+                        profile.id,
+                        "update-profile",
+                        f"{key}={op.get('property_value')!r}",
+                        flow.id,
+                        action.id,
+                        run.id,
+                    )
+                )
+            self._refresh_segments(profile, now, fire_triggers=True)
+        self._continue(now, run, action.next)
+
+    def _do_list_update(
+        self, now: int, run: Run, flow: Flow, profile: ProfileState, action: Action
+    ) -> None:
+        # ListUpdateActionData: {list_id, on_execution: bool}. The spec says the flag chooses
+        # add/remove without saying which is which; true = add is an assumption (SEMANTICS.md).
+        list_id = action.data.get("list_id")
+        add = action.data.get("on_execution")
+        if self._is_live(action) and list_id and isinstance(add, bool):
+            verb = "list-add" if add else "list-remove"
+            self._log(
+                TraceEntry(
+                    now,
+                    profile.id,
+                    "update-profile",
+                    f"{verb} {self.snapshot.list_name(str(list_id))}",
+                    flow.id,
+                    action.id,
+                    run.id,
+                )
+            )
+            if add:
+                self._on_list_add(now, profile.id, str(list_id))
+            elif profile.lists.pop(str(list_id), None) is not None:
+                self._refresh_segments(profile, now, fire_triggers=True)
+        elif self._is_live(action):
+            self.unknown_features[(f"flow:{flow.id}", "list-update:incomplete")] += 1
+        self._continue(now, run, action.next)
+
+    def _do_side_effect(
+        self, now: int, run: Run, flow: Flow, profile: ProfileState, action: Action
+    ) -> None:
+        self._log(
+            TraceEntry(now, profile.id, "side-effect", action.type, flow.id, action.id, run.id)
+        )
+        self._continue(now, run, action.next)
+
+    def _do_unsupported(
+        self, now: int, run: Run, flow: Flow, profile: ProfileState, action: Action
+    ) -> None:
+        self.unknown_features[(f"flow:{flow.id}", f"action:{action.type}")] += 1
+        self._log(
+            TraceEntry(
+                now,
+                profile.id,
+                "unsupported",
+                f"{action.type} not modeled; passing through",
+                flow.id,
+                action.id,
+                run.id,
+            )
+        )
+        if action.next_if_true or action.next_if_false or action.branches:
+            self._finish(now, run, "stopped-unsupported-branch")
+            return
+        self._continue(now, run, action.next)
+
+
+# ---------------------------------------------------------------------------------------
+# Pure helpers (unit-tested directly)
+# ---------------------------------------------------------------------------------------
+
+
+def _parse_clock(value: Any) -> tuple[int, int, int]:
+    """Parse "HH:MM" or "HH:MM:SS" (an optional fractional/offset suffix is ignored)."""
+    parts = [int(x[:2]) for x in str(value).split(":")[:3]]
+    hh, mm, ss = [*parts, 0, 0, 0][:3]
+    return hh, mm, ss
+
+
+def compute_delay(
+    now: int,
+    value: int,
+    unit: str,
+    tz: ZoneInfo,
+    *,
+    until_time: Any = None,
+    weekdays: Iterable[str] | None = None,
+) -> int:
+    """Resume time for a Klaviyo time-delay action.
+
+    Wait ``value`` units; then, if ``until_time`` is set, advance to the next occurrence of that
+    local time; then, if ``weekdays`` is set, advance whole days until an allowed weekday.
+    """
+    if unit not in DELAY_UNIT_SECONDS:
+        raise SimulationError(f"Unknown delay unit {unit!r}")
+    if unit == "days":
+        # Calendar days in the profile's timezone: "1 day" across a DST change keeps the
+        # wall-clock time (assumption, SEMANTICS.md).  Aware arithmetic in Python is wall-clock.
+        local = datetime.fromtimestamp(now, tz) + timedelta(days=value)
+        resume = datetime.fromtimestamp(local.timestamp(), tz)
+    else:
+        resume = datetime.fromtimestamp(now + value * DELAY_UNIT_SECONDS[unit], tz)
+    if until_time:
+        hh, mm, ss = _parse_clock(until_time)
+        candidate = resume.replace(hour=hh, minute=mm, second=ss, microsecond=0)
+        if candidate < resume:
+            candidate = (candidate + timedelta(days=1)).replace(hour=hh, minute=mm, second=ss)
+        resume = candidate
+    allowed = {w.lower() for w in weekdays or []}
+    if allowed:
+        for _ in range(7):
+            if WEEKDAYS[resume.weekday()] in allowed:
+                break
+            resume = resume + timedelta(days=1)
+    return int(resume.timestamp())
+
+
+def _date_trigger_times(
+    raw_value: Any,
+    offset_value: int,
+    offset_unit: str,
+    recurrence: str,
+    tz_name: str,
+    now: int,
+    end: int,
+    *,
+    trigger_time: str | None = None,
+) -> list[int]:
+    """Entry times for a profile-property date trigger within [now, end).
+
+    Profiles enter on the trigger day at ``trigger_time`` (required by Klaviyo's schema) in the
+    trigger's timezone ("profile" = the profile's own).  Without a time, local midnight.
+    """
+    if not isinstance(raw_value, str) or not raw_value:
+        return []
+    try:
+        base = datetime.fromisoformat(raw_value[:10])
+    except ValueError:
+        return []
+    tz = ZoneInfo(tz_name)
+    hh, mm, ss = _parse_clock(trigger_time) if trigger_time else (0, 0, 0)
+
+    def shift(d: datetime) -> datetime:
+        if offset_unit == "days":
+            return d - timedelta(days=offset_value)
+        if offset_unit == "weeks":
+            return d - timedelta(weeks=offset_value)
+        if offset_unit == "months":
+            month = d.month - offset_value
+            year = d.year + (month - 1) // 12
+            month = (month - 1) % 12 + 1
+            return d.replace(year=year, month=month, day=min(d.day, 28))
+        return d
+
+    occurrences: list[datetime] = [base]
+    horizon_year = datetime.fromtimestamp(end, tz).year + 1
+    if recurrence == "annually":
+        occurrences = [
+            base.replace(year=y, day=min(base.day, 28) if base.month == 2 else base.day)
+            for y in range(datetime.fromtimestamp(now, tz).year - 1, horizon_year + 1)
+        ]
+    elif recurrence == "monthly":
+        start_year = datetime.fromtimestamp(now, tz).year - 1
+        occurrences = [
+            base.replace(year=y, month=m, day=min(base.day, 28))
+            for y in range(start_year, horizon_year + 1)
+            for m in range(1, 13)
+        ]
+    elif recurrence == "weekly":
+        first = datetime.fromtimestamp(now, tz).replace(tzinfo=None) - timedelta(days=7)
+        days_ahead = (base.weekday() - first.weekday()) % 7
+        d = first + timedelta(days=days_ahead)
+        occurrences = []
+        while d.timestamp() < end + 14 * 86400:
+            occurrences.append(d)
+            d += timedelta(days=7)
+    times = []
+    for occ in occurrences:
+        fire = shift(occ).replace(hour=hh, minute=mm, second=ss, microsecond=0, tzinfo=tz)
+        ts = int(fire.timestamp())
+        if now <= ts < end:
+            times.append(ts)
+    return sorted(set(times))
+
+
+def _is_time_sensitive(definition: Mapping[str, Any]) -> bool:
+    """True if a segment's membership can change with the passage of time alone."""
+    text = repr(definition)
+    return any(op in text for op in ("in-the-last", "at-least", "in-the-next", "'between'"))
+
+
+def _as_email_consent(status: str) -> EmailConsent:
+    if status in ("subscribed", "never_subscribed", "unsubscribed", "suppressed"):
+        return status  # type: ignore[return-value]
+    raise SimulationError(f"Unknown email consent status {status!r}")
+
+
+def _as_sms_consent(status: str) -> SmsConsent:
+    if status in ("subscribed", "never_subscribed", "unsubscribed"):
+        return status  # type: ignore[return-value]
+    raise SimulationError(f"Unknown SMS consent status {status!r}")
+
+
+def _fmt(ts: int, tz: ZoneInfo) -> str:
+    return datetime.fromtimestamp(ts, tz).strftime("%a %b %d %H:%M %Z")
+
+
+def simulate(
+    snapshot: AccountSnapshot,
+    scenario: Scenario,
+    config: SimConfig,
+    flow_overrides: Mapping[str, Flow] | None = None,
+) -> SimulationResult:
+    return Simulator(snapshot, config, flow_overrides).run(scenario)

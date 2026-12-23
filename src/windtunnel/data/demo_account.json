@@ -1,0 +1,787 @@
+{
+  "format_version": 1,
+  "account_name": "Juniper Outdoor Co. (synthetic demo)",
+  "timezone": "America/New_York",
+  "api_revision": "2026-10-15",
+  "metrics": [
+    {
+      "id": "VwPr7Q",
+      "name": "Viewed Product"
+    },
+    {
+      "id": "AdCt3K",
+      "name": "Added to Cart"
+    },
+    {
+      "id": "StCk9M",
+      "name": "Started Checkout"
+    },
+    {
+      "id": "PlOr2X",
+      "name": "Placed Order"
+    },
+    {
+      "id": "RcEm5T",
+      "name": "Received Email"
+    },
+    {
+      "id": "RcSm8B",
+      "name": "Received SMS"
+    }
+  ],
+  "lists": [
+    {
+      "id": "LsNw4A",
+      "name": "Newsletter"
+    },
+    {
+      "id": "LsSm6C",
+      "name": "SMS Subscribers"
+    }
+  ],
+  "segments": [
+    {
+      "id": "SgVp1D",
+      "name": "VIP Customers",
+      "definition": {
+        "condition_groups": [
+          {
+            "conditions": [
+              {
+                "type": "profile-metric",
+                "metric_id": "PlOr2X",
+                "measurement": "count",
+                "measurement_filter": {
+                  "type": "numeric",
+                  "operator": "greater-than-or-equal",
+                  "value": 3
+                },
+                "timeframe_filter": {
+                  "type": "date",
+                  "operator": "alltime"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "SgEn2E",
+      "name": "Engaged 90 Days",
+      "definition": {
+        "condition_groups": [
+          {
+            "conditions": [
+              {
+                "type": "profile-metric",
+                "metric_id": "VwPr7Q",
+                "measurement": "count",
+                "measurement_filter": {
+                  "type": "numeric",
+                  "operator": "greater-than",
+                  "value": 0
+                },
+                "timeframe_filter": {
+                  "type": "date",
+                  "operator": "in-the-last",
+                  "unit": "day",
+                  "quantity": 90
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "flows": [
+    {
+      "id": "FlWelc01",
+      "name": "Welcome Series",
+      "status": "live",
+      "definition": {
+        "triggers": [
+          {
+            "type": "list",
+            "id": "LsNw4A"
+          }
+        ],
+        "profile_filter": null,
+        "entry_action_id": "1001",
+        "reentry_criteria": {
+          "duration": 1,
+          "unit": "alltime"
+        },
+        "actions": [
+          {
+            "id": "1001",
+            "type": "send-email",
+            "links": {
+              "next": "1002"
+            },
+            "data": {
+              "status": "live",
+              "message": {
+                "name": "Welcome #1 - Your 10% code",
+                "subject_line": "Welcome to Juniper - here's 10% off",
+                "from_email": "hello@juniper-outdoor.example",
+                "from_label": "Juniper Outdoor Co.",
+                "template_id": "Tm1001",
+                "smart_sending_enabled": false,
+                "transactional": false,
+                "add_tracking_params": true,
+                "additional_filters": null
+              }
+            }
+          },
+          {
+            "id": "1002",
+            "type": "time-delay",
+            "links": {
+              "next": "1003"
+            },
+            "data": {
+              "unit": "days",
+              "value": 2,
+              "timezone": "profile",
+              "delay_until_time": "10:00:00"
+            }
+          },
+          {
+            "id": "1003",
+            "type": "send-email",
+            "links": {
+              "next": "1004"
+            },
+            "data": {
+              "status": "live",
+              "message": {
+                "name": "Welcome #2 - Our story",
+                "subject_line": "Why we make gear that lasts",
+                "from_email": "hello@juniper-outdoor.example",
+                "from_label": "Juniper Outdoor Co.",
+                "template_id": "Tm1003",
+                "smart_sending_enabled": true,
+                "transactional": false,
+                "add_tracking_params": true,
+                "additional_filters": {
+                  "condition_groups": [
+                    {
+                      "conditions": [
+                        {
+                          "type": "profile-metric",
+                          "metric_id": "PlOr2X",
+                          "measurement": "count",
+                          "measurement_filter": {
+                            "type": "numeric",
+                            "operator": "equals",
+                            "value": 0
+                          },
+                          "timeframe_filter": {
+                            "type": "date",
+                            "operator": "flow-start"
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "id": "1004",
+            "type": "time-delay",
+            "links": {
+              "next": "1005"
+            },
+            "data": {
+              "unit": "days",
+              "value": 3,
+              "timezone": "profile",
+              "delay_until_time": "10:00:00"
+            }
+          },
+          {
+            "id": "1005",
+            "type": "send-email",
+            "links": {
+              "next": null
+            },
+            "data": {
+              "status": "live",
+              "message": {
+                "name": "Welcome #3 - Bestsellers",
+                "subject_line": "Our most-loved trail gear",
+                "from_email": "hello@juniper-outdoor.example",
+                "from_label": "Juniper Outdoor Co.",
+                "template_id": "Tm1005",
+                "smart_sending_enabled": true,
+                "transactional": false,
+                "add_tracking_params": true,
+                "additional_filters": {
+                  "condition_groups": [
+                    {
+                      "conditions": [
+                        {
+                          "type": "profile-metric",
+                          "metric_id": "PlOr2X",
+                          "measurement": "count",
+                          "measurement_filter": {
+                            "type": "numeric",
+                            "operator": "equals",
+                            "value": 0
+                          },
+                          "timeframe_filter": {
+                            "type": "date",
+                            "operator": "flow-start"
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "FlBrws02",
+      "name": "Browse Abandonment",
+      "status": "live",
+      "definition": {
+        "triggers": [
+          {
+            "type": "metric",
+            "id": "VwPr7Q",
+            "trigger_filter": null
+          }
+        ],
+        "profile_filter": {
+          "condition_groups": [
+            {
+              "conditions": [
+                {
+                  "type": "profile-not-in-flow",
+                  "timeframe_filter": {
+                    "type": "date",
+                    "operator": "in-the-last",
+                    "unit": "day",
+                    "quantity": 14
+                  }
+                }
+              ]
+            },
+            {
+              "conditions": [
+                {
+                  "type": "profile-metric",
+                  "metric_id": "PlOr2X",
+                  "measurement": "count",
+                  "measurement_filter": {
+                    "type": "numeric",
+                    "operator": "equals",
+                    "value": 0
+                  },
+                  "timeframe_filter": {
+                    "type": "date",
+                    "operator": "flow-start"
+                  }
+                }
+              ]
+            },
+            {
+              "conditions": [
+                {
+                  "type": "profile-marketing-consent",
+                  "consent": {
+                    "channel": "email",
+                    "can_receive_marketing": true,
+                    "consent_status": {
+                      "subscription": "any",
+                      "filters": null
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        "entry_action_id": "2001",
+        "reentry_criteria": null,
+        "actions": [
+          {
+            "id": "2001",
+            "type": "time-delay",
+            "links": {
+              "next": "2002"
+            },
+            "data": {
+              "unit": "hours",
+              "value": 1,
+              "timezone": "profile"
+            }
+          },
+          {
+            "id": "2002",
+            "type": "send-email",
+            "links": {
+              "next": null
+            },
+            "data": {
+              "status": "live",
+              "message": {
+                "name": "Browse #1 - Still thinking it over?",
+                "subject_line": "Still thinking about the {{ event.ProductName }}?",
+                "from_email": "hello@juniper-outdoor.example",
+                "from_label": "Juniper Outdoor Co.",
+                "template_id": "Tm2002",
+                "smart_sending_enabled": true,
+                "transactional": false,
+                "add_tracking_params": true,
+                "additional_filters": null
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "FlCart03",
+      "name": "Abandoned Cart",
+      "status": "live",
+      "definition": {
+        "triggers": [
+          {
+            "type": "metric",
+            "id": "AdCt3K",
+            "trigger_filter": null
+          }
+        ],
+        "profile_filter": {
+          "condition_groups": [
+            {
+              "conditions": [
+                {
+                  "type": "profile-not-in-flow",
+                  "timeframe_filter": {
+                    "type": "date",
+                    "operator": "in-the-last",
+                    "unit": "day",
+                    "quantity": 7
+                  }
+                }
+              ]
+            },
+            {
+              "conditions": [
+                {
+                  "type": "profile-metric",
+                  "metric_id": "StCk9M",
+                  "measurement": "count",
+                  "measurement_filter": {
+                    "type": "numeric",
+                    "operator": "equals",
+                    "value": 0
+                  },
+                  "timeframe_filter": {
+                    "type": "date",
+                    "operator": "flow-start"
+                  }
+                }
+              ]
+            },
+            {
+              "conditions": [
+                {
+                  "type": "profile-metric",
+                  "metric_id": "PlOr2X",
+                  "measurement": "count",
+                  "measurement_filter": {
+                    "type": "numeric",
+                    "operator": "equals",
+                    "value": 0
+                  },
+                  "timeframe_filter": {
+                    "type": "date",
+                    "operator": "flow-start"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        "entry_action_id": "3001",
+        "reentry_criteria": null,
+        "actions": [
+          {
+            "id": "3001",
+            "type": "time-delay",
+            "links": {
+              "next": "3002"
+            },
+            "data": {
+              "unit": "hours",
+              "value": 4,
+              "timezone": "profile"
+            }
+          },
+          {
+            "id": "3002",
+            "type": "send-email",
+            "links": {
+              "next": null
+            },
+            "data": {
+              "status": "live",
+              "message": {
+                "name": "Cart #1 - You left something behind",
+                "subject_line": "Your cart is waiting",
+                "from_email": "hello@juniper-outdoor.example",
+                "from_label": "Juniper Outdoor Co.",
+                "template_id": "Tm3002",
+                "smart_sending_enabled": true,
+                "transactional": true,
+                "add_tracking_params": true,
+                "additional_filters": null
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "FlChkt04",
+      "name": "Abandoned Checkout",
+      "status": "live",
+      "definition": {
+        "triggers": [
+          {
+            "type": "metric",
+            "id": "StCk9M",
+            "trigger_filter": null
+          }
+        ],
+        "profile_filter": {
+          "condition_groups": [
+            {
+              "conditions": [
+                {
+                  "type": "profile-not-in-flow",
+                  "timeframe_filter": {
+                    "type": "date",
+                    "operator": "in-the-last",
+                    "unit": "day",
+                    "quantity": 7
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        "entry_action_id": "4001",
+        "reentry_criteria": null,
+        "actions": [
+          {
+            "id": "4001",
+            "type": "time-delay",
+            "links": {
+              "next": "4002"
+            },
+            "data": {
+              "unit": "hours",
+              "value": 2,
+              "timezone": "profile"
+            }
+          },
+          {
+            "id": "4002",
+            "type": "send-email",
+            "links": {
+              "next": "4003"
+            },
+            "data": {
+              "status": "live",
+              "message": {
+                "name": "Checkout #1 - Complete your order",
+                "subject_line": "You're one step away",
+                "from_email": "hello@juniper-outdoor.example",
+                "from_label": "Juniper Outdoor Co.",
+                "template_id": "Tm4002",
+                "smart_sending_enabled": true,
+                "transactional": false,
+                "add_tracking_params": true,
+                "additional_filters": null
+              }
+            }
+          },
+          {
+            "id": "4003",
+            "type": "time-delay",
+            "links": {
+              "next": "4004"
+            },
+            "data": {
+              "unit": "days",
+              "value": 1,
+              "timezone": "profile"
+            }
+          },
+          {
+            "id": "4004",
+            "type": "conditional-split",
+            "links": {
+              "next_if_true": "4005",
+              "next_if_false": "4006"
+            },
+            "data": {
+              "profile_filter": {
+                "condition_groups": [
+                  {
+                    "conditions": [
+                      {
+                        "type": "profile-metric",
+                        "metric_id": "PlOr2X",
+                        "measurement": "count",
+                        "measurement_filter": {
+                          "type": "numeric",
+                          "operator": "greater-than",
+                          "value": 0
+                        },
+                        "timeframe_filter": {
+                          "type": "date",
+                          "operator": "alltime"
+                        }
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "id": "4005",
+            "type": "send-email",
+            "links": {
+              "next": null
+            },
+            "data": {
+              "status": "live",
+              "message": {
+                "name": "Checkout #2 - Returning customer",
+                "subject_line": "Your gear is still reserved",
+                "from_email": "hello@juniper-outdoor.example",
+                "from_label": "Juniper Outdoor Co.",
+                "template_id": "Tm4005",
+                "smart_sending_enabled": true,
+                "transactional": false,
+                "add_tracking_params": true,
+                "additional_filters": null
+              }
+            }
+          },
+          {
+            "id": "4006",
+            "type": "send-email",
+            "links": {
+              "next": null
+            },
+            "data": {
+              "status": "live",
+              "message": {
+                "name": "Checkout #2 - First order incentive",
+                "subject_line": "Here's free shipping to finish up",
+                "from_email": "hello@juniper-outdoor.example",
+                "from_label": "Juniper Outdoor Co.",
+                "template_id": "Tm4006",
+                "smart_sending_enabled": true,
+                "transactional": false,
+                "add_tracking_params": true,
+                "additional_filters": null
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "FlPost05",
+      "name": "Post-Purchase",
+      "status": "live",
+      "definition": {
+        "triggers": [
+          {
+            "type": "metric",
+            "id": "PlOr2X",
+            "trigger_filter": null
+          }
+        ],
+        "profile_filter": null,
+        "entry_action_id": "5001",
+        "reentry_criteria": null,
+        "actions": [
+          {
+            "id": "5001",
+            "type": "send-email",
+            "links": {
+              "next": "5002"
+            },
+            "data": {
+              "status": "live",
+              "message": {
+                "name": "Post-Purchase #1 - Thank you",
+                "subject_line": "Thanks for your order, {{ first_name }}!",
+                "from_email": "hello@juniper-outdoor.example",
+                "from_label": "Juniper Outdoor Co.",
+                "template_id": "Tm5001",
+                "smart_sending_enabled": false,
+                "transactional": false,
+                "add_tracking_params": true,
+                "additional_filters": null
+              }
+            }
+          },
+          {
+            "id": "5002",
+            "type": "time-delay",
+            "links": {
+              "next": "5003"
+            },
+            "data": {
+              "unit": "days",
+              "value": 5,
+              "timezone": "profile"
+            }
+          },
+          {
+            "id": "5003",
+            "type": "send-email",
+            "links": {
+              "next": null
+            },
+            "data": {
+              "status": "live",
+              "message": {
+                "name": "Post-Purchase #2 - Care guide",
+                "subject_line": "How to make your gear last",
+                "from_email": "hello@juniper-outdoor.example",
+                "from_label": "Juniper Outdoor Co.",
+                "template_id": "Tm5003",
+                "smart_sending_enabled": true,
+                "transactional": false,
+                "add_tracking_params": true,
+                "additional_filters": null
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "FlVip006",
+      "name": "VIP Welcome",
+      "status": "live",
+      "definition": {
+        "triggers": [
+          {
+            "type": "segment",
+            "id": "SgVp1D"
+          }
+        ],
+        "profile_filter": null,
+        "entry_action_id": "6001",
+        "reentry_criteria": {
+          "duration": 1,
+          "unit": "alltime"
+        },
+        "actions": [
+          {
+            "id": "6001",
+            "type": "send-email",
+            "links": {
+              "next": "6002"
+            },
+            "data": {
+              "status": "live",
+              "message": {
+                "name": "VIP #1 - You're in",
+                "subject_line": "Welcome to Juniper Summit Club",
+                "from_email": "hello@juniper-outdoor.example",
+                "from_label": "Juniper Outdoor Co.",
+                "template_id": "Tm6001",
+                "smart_sending_enabled": false,
+                "transactional": false,
+                "add_tracking_params": true,
+                "additional_filters": null
+              }
+            }
+          },
+          {
+            "id": "6002",
+            "type": "send-sms",
+            "links": {
+              "next": null
+            },
+            "data": {
+              "status": "live",
+              "message": {
+                "name": "VIP #1 SMS",
+                "body": "Juniper: you're a Summit Club member! Early access starts Fri.",
+                "smart_sending_enabled": true,
+                "transactional": false
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "FlBday07",
+      "name": "Birthday",
+      "status": "live",
+      "definition": {
+        "triggers": [
+          {
+            "type": "date",
+            "date_field_type": "profile-property",
+            "date_profile_property": "properties['birthday']",
+            "timedelta_unit_before_date": "days",
+            "timedelta_value_before_date": 0,
+            "recurrence_frequency": "annually",
+            "timezone": "profile",
+            "trigger_time": "09:00:00"
+          }
+        ],
+        "profile_filter": null,
+        "entry_action_id": "7001",
+        "reentry_criteria": null,
+        "actions": [
+          {
+            "id": "7001",
+            "type": "send-email",
+            "links": {
+              "next": null
+            },
+            "data": {
+              "status": "live",
+              "message": {
+                "name": "Birthday - A gift for you",
+                "subject_line": "Happy birthday from Juniper",
+                "from_email": "hello@juniper-outdoor.example",
+                "from_label": "Juniper Outdoor Co.",
+                "template_id": "Tm7001",
+                "smart_sending_enabled": true,
+                "transactional": false,
+                "add_tracking_params": true,
+                "additional_filters": null
+              }
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

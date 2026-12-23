@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Flow Wind Tunnel · {{ account }}</title>
+<style>
+.viz-root {
+  color-scheme: light;
+  --page: #f9f9f9; --surface-1: #ffffff; --text-primary: #191919; --text-secondary: #666666;
+  --grid: #e7e7e7; --axis: #c2c2c2; --border: rgba(11,11,11,0.10); --good-text: #006c10;
+  --critical: #dc3c3d; --warning: #fbb315; --info: #257de0;
+  --s1:#257de0; --s2:#f47230; --s3:#00b894; --s4:#f2a600; --s5:#ee7fac; --s6:#008a17; --s7:#6a4ce2; --s8:#ec4647;
+}
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) .viz-root {
+    color-scheme: dark;
+    --page: #0b0b0b; --surface-1: #191919; --text-primary: #efefef; --text-secondary: #9c9c9c;
+    --grid: #303030; --axis: #474747; --border: rgba(255,255,255,0.10); --good-text: #53c556;
+    --s1:#338ced; --s2:#e76624; --s3:#00a888; --s4:#d28e05; --s5:#e24d8b; --s6:#0aac23; --s7:#9887ef; --s8:#eb6263;
+  }
+}
+:root[data-theme="dark"] .viz-root {
+  color-scheme: dark;
+  --page: #0b0b0b; --surface-1: #191919; --text-primary: #efefef; --text-secondary: #9c9c9c;
+  --grid: #303030; --axis: #474747; --border: rgba(255,255,255,0.10); --good-text: #53c556;
+  --s1:#338ced; --s2:#e76624; --s3:#00a888; --s4:#d28e05; --s5:#e24d8b; --s6:#0aac23; --s7:#9887ef; --s8:#eb6263;
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+.viz-root { background: var(--page); color: var(--text-primary); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; min-height: 100vh; }
+.wrap { max-width: 1120px; margin: 0 auto; padding: 32px 24px 64px; }
+header { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
+h1 { font-size: 26px; margin: 0 0 4px; font-weight: 650; }
+h2 { font-size: 19px; margin: 40px 0 6px; font-weight: 650; }
+h3 { font-size: 15px; margin: 0; font-weight: 600; }
+.sub { color: var(--text-secondary); margin: 0; }
+.card { background: var(--surface-1); border: 1px solid var(--border); border-radius: 12px; padding: 20px; margin-top: 14px; }
+.badge { display: inline-flex; gap: 6px; align-items: center; border: 1px solid var(--border); border-radius: 999px; padding: 2px 10px; font-size: 13px; color: var(--text-secondary); background: var(--surface-1); }
+button.theme { background: var(--surface-1); color: var(--text-primary); border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; cursor: pointer; font: inherit; font-size: 13px; }
+.kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; margin-top: 18px; }
+.kpi .label { color: var(--text-secondary); font-size: 13px; }
+.kpi .value { font-size: 34px; font-weight: 650; line-height: 1.15; margin-top: 4px; }
+.kpi .from { color: var(--text-secondary); font-size: 13px; }
+.kpi .delta { font-size: 13px; font-weight: 600; }
+.kpi .delta.good { color: var(--good-text); }
+.kpi .delta.bad { color: var(--critical); }
+.finding { display: grid; grid-template-columns: 92px 1fr; gap: 14px; padding: 14px 0; border-top: 1px solid var(--grid); }
+.finding:first-child { border-top: 0; padding-top: 0; }
+.sev { font-size: 12px; font-weight: 650; display: inline-flex; align-items: center; gap: 6px; color: var(--text-primary); }
+.sev i { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+.sev.error i { background: var(--critical); } .sev.warning i { background: var(--warning); } .sev.info i { background: var(--info); }
+.rule { color: var(--text-secondary); font-size: 12px; font-variant-numeric: tabular-nums; }
+.detail { color: var(--text-secondary); margin: 2px 0 0; font-size: 14px; }
+/* Timeline: one lane per flow (identity by position), color as secondary channel */
+.tl { margin-top: 10px; }
+.tl-grid { position: relative; }
+.lane { display: grid; grid-template-columns: 170px 1fr; align-items: center; min-height: 34px; }
+.lane .name { font-size: 13px; color: var(--text-secondary); display: flex; gap: 8px; align-items: center; padding-right: 10px; }
+.lane .name i { width: 10px; height: 10px; border-radius: 50%; flex: none; }
+.track { position: relative; height: 34px; border-top: 1px solid var(--grid); }
+.chip { position: absolute; top: 11px; width: 12px; height: 12px; margin-left: -6px; border-radius: 50%; box-shadow: 0 0 0 2px var(--surface-1); cursor: default; }
+.chip::after { content: ""; position: absolute; inset: -8px; } /* 28px hit target */
+.chip.sent { background: var(--c); }
+.chip.skipped { background: var(--surface-1); border: 2px solid var(--c); }
+.chip.skipped::before { content: "⊘"; position: absolute; left: 13px; top: -5px; font-size: 13px; color: var(--critical); }
+.chip.event { border-radius: 2px; width: 8px; height: 8px; margin-left: -4px; top: 13px; transform: rotate(45deg); background: var(--text-secondary); }
+.evlabel { position: absolute; top: 19px; font-size: 11px; color: var(--text-secondary); transform: translateX(-6px); white-space: nowrap; }
+.ticks { display: grid; grid-template-columns: 170px 1fr; }
+.ticks .axis { position: relative; height: 22px; border-top: 1px solid var(--axis); }
+.ticks span { position: absolute; top: 3px; font-size: 12px; color: var(--text-secondary); transform: translateX(-50%); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.daygrid { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--grid); }
+.pair { display: grid; grid-template-columns: 1fr; gap: 10px; }
+.legend { display: flex; flex-wrap: wrap; gap: 16px; font-size: 13px; color: var(--text-secondary); margin-top: 8px; }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.k { width: 12px; height: 12px; border-radius: 50%; display: inline-block; }
+.k.sent { background: var(--text-secondary); } .k.skipped { border: 2px solid var(--text-secondary); }
+.k.event { width: 8px; height: 8px; border-radius: 2px; transform: rotate(45deg); background: var(--text-secondary); }
+.skiplist { margin: 8px 0 0 170px; font-size: 13px; color: var(--text-secondary); }
+.skiplist li { margin: 2px 0; }
+/* Heatmap */
+table { border-collapse: collapse; width: 100%; font-size: 13px; }
+th, td { padding: 6px 8px; text-align: left; border-bottom: 1px solid var(--grid); }
+th { color: var(--text-secondary); font-weight: 600; }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+.hm td.cell { text-align: center; font-variant-numeric: tabular-nums; border: 2px solid var(--surface-1); border-radius: 4px; min-width: 56px; }
+.hm th.col { text-align: center; vertical-align: bottom; height: 140px; font-weight: 500; }
+.hm th.col span { writing-mode: vertical-rl; transform: rotate(180deg); white-space: nowrap; display: inline-block; }
+.hm td.empty { background: transparent; }
+/* Histogram */
+.hist { display: flex; align-items: flex-end; gap: 18px; height: 200px; padding: 0 4px; border-bottom: 1px solid var(--axis); }
+.bin { flex: 1; display: flex; align-items: flex-end; justify-content: center; gap: 2px; height: 100%; position: relative; }
+.bar { width: 22px; border-radius: 4px 4px 0 0; position: relative; }
+.bar.b { background: var(--s1); } .bar.a { background: var(--s2); }
+.bar span { position: absolute; bottom: 100%; left: 50%; transform: translateX(-50%); font-size: 11px; color: var(--text-secondary); padding-bottom: 2px; font-variant-numeric: tabular-nums; }
+.xlabels { display: flex; gap: 18px; padding: 4px 4px 0; }
+.xlabels div { flex: 1; text-align: center; font-size: 12px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+details { margin-top: 12px; }
+summary { cursor: pointer; color: var(--text-secondary); font-size: 13px; }
+.fixes td:first-child { width: 34%; }
+code { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text-secondary); }
+.method li { margin: 4px 0; color: var(--text-secondary); }
+#tip { position: fixed; pointer-events: none; z-index: 9; background: var(--surface-1); color: var(--text-primary); border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; font-size: 13px; box-shadow: 0 4px 16px rgba(0,0,0,.12); display: none; max-width: 320px; }
+@media print { .theme { display: none; } }
+</style>
+</head>
+<body>
+<div class="viz-root">
+<div class="wrap">
+<header>
+  <div>
+    <h1>Flow Wind Tunnel report</h1>
+    <p class="sub">{{ account }} · simulated {{ config.days }} days from {{ start }}{% if seeds %} · {{ seeds|length }} seeds{% endif %}</p>
+    <p class="sub" style="margin-top:6px">
+      {% if exact %}<span class="badge">✓ Exact: every flow feature in this account is modeled</span>
+      {% else %}<span class="badge">≈ Approximate: {{ unknown|length }} unmodeled feature(s), resolved with policy “{{ config.unknown_policy }}”</span>{% endif %}
+    </p>
+  </div>
+  <button class="theme" type="button" onclick="toggleTheme()" aria-label="Toggle light or dark theme">◐ Theme</button>
+</header>
+
+<div class="kpis">
+{% for k in kpis %}
+  <div class="card kpi">
+    <div class="label">{{ k.label }}</div>
+    <div class="value">{{ k.value }}</div>
+    {% if k.before is not none %}
+    <div class="from">was {{ k.before }}{% if k.delta %} · <span class="delta {% if k.good is true %}good{% elif k.good is false %}bad{% endif %}">{% if k.good is true %}▼{% elif k.good is false %}▲{% endif %} {{ k.delta }}</span>{% endif %}</div>
+    {% if k.spread %}<div class="from">spread across seeds {{ k.spread }}</div>{% endif %}
+    {% endif %}
+  </div>
+{% endfor %}
+</div>
+{% if kpis[0].before is not none %}<p class="sub" style="margin-top:8px;font-size:13px">Before → after the fix plan, averaged over the same synthetic customers replayed against both versions (common random numbers), so differences come from the flow changes, not from sampling noise.</p>{% endif %}
+
+<h2>Inbox timelines</h2>
+<p class="sub">Each row is one flow, so you can tell flows apart by position as well as color. Filled = delivered; hollow with ⊘ = the flow tried to send but was skipped.</p>
+<div class="legend">
+  <span><i class="k sent"></i>Delivered</span><span><i class="k skipped"></i>Skipped (reason on hover and below)</span><span><i class="k event"></i>Shopper activity</span>
+</div>
+{% for pair in timelines %}
+<div class="card pair">
+{% for tl in [pair.before, pair.after] if tl %}
+  <div class="tl">
+    <h3>{{ tl.title }} <span class="rule">· {{ tl.sent }} delivered, {{ tl.skipped }} skipped</span></h3>
+    <p class="sub" style="font-size:13px">{{ tl.subtitle }}</p>
+    <div class="tl-grid">
+    {% for lane in tl.lanes %}
+      <div class="lane">
+        <div class="name">{% if lane.slot %}<i style="background:var(--s{{ lane.slot }})"></i>{% endif %}{{ lane.name }}</div>
+        <div class="track"{% if not lane.slot %} style="height:40px"{% endif %}>
+          {% for t in tl.ticks %}<div class="daygrid" style="left:{{ t[0] }}%"></div>{% endfor %}
+          {% for c in lane.chips %}
+            <span class="chip {{ c.kind }}" tabindex="0" style="left:{{ c.pct }}%;{% if lane.slot %}--c:var(--s{{ lane.slot }}){% endif %}"
+              data-tip="{{ c.time }} · {{ c.label }}{% if c.kind == 'skipped' %} · skipped: {{ c.reason }}{% elif c.kind == 'sent' %} · delivered{% endif %}"
+              aria-label="{{ c.time }} {{ c.label }} {{ c.kind }} {{ c.reason }}"></span>
+          {% endfor %}
+          {% for l in lane.labels %}<span class="evlabel" style="left:{{ l[0] }}%">{{ l[1] }}</span>{% endfor %}
+        </div>
+      </div>
+    {% endfor %}
+      <div class="ticks"><div></div><div class="axis">{% for t in tl.ticks %}<span style="left:{{ t[0] }}%">{{ t[1] }}</span>{% endfor %}</div></div>
+    </div>
+    {% if tl.skips %}<ul class="skiplist">{% for name, c in tl.skips %}<li>⊘ {{ c.time }}: <b>{{ c.label }}</b> ({{ name }}) skipped by {{ c.reason }}</li>{% endfor %}</ul>{% endif %}
+    <details><summary>Table view</summary>
+      <table><thead><tr><th>Time</th><th>Row</th><th>Item</th><th>Outcome</th></tr></thead><tbody>
+      {% for lane in tl.lanes %}{% for c in lane.chips %}<tr><td>{{ c.time }}</td><td>{{ lane.name }}</td><td>{{ c.label }}</td><td>{{ c.kind }}{% if c.reason and c.kind == 'skipped' %}: {{ c.reason }}{% endif %}</td></tr>{% endfor %}{% endfor %}
+      </tbody></table>
+    </details>
+  </div>
+{% endfor %}
+</div>
+{% endfor %}
+
+<h2>Findings</h2>
+<p class="sub">Errors and warnings come with evidence from the simulation. Info items explain choices that may be deliberate.</p>
+<div class="card">
+{% for f in findings %}
+  <div class="finding">
+    <div><span class="sev {{ f.severity }}"><i></i>{{ f.severity|capitalize }}</span><div class="rule">{{ f.rule }}</div></div>
+    <div>
+      <h3>{{ f.title }}</h3>
+      <p class="detail">{{ f.detail }}</p>
+      {% if f.evidence.examples %}<p class="detail">Example profiles: <code>{{ f.evidence.examples|join(', ') }}</code></p>{% endif %}
+      {% if f.fixes %}<p class="detail">Auto-fix available ({{ f.fixes|length }} change{{ 's' if f.fixes|length != 1 }}).</p>{% endif %}
+    </div>
+  </div>
+{% else %}
+  <p>No findings.</p>
+{% endfor %}
+</div>
+
+{% if applied %}
+<h2>Fix plan</h2>
+<p class="sub">{{ applied|length }} action-level edits, found over {{ rounds }} simulate → fix round{{ 's' if rounds != 1 }}. Each is one <code>PATCH /api/flow-actions/{id}</code> call, or all of them together as a new draft flow. Nothing is written without <code>--yes</code>.</p>
+<div class="card">
+<table class="fixes"><thead><tr><th>Where</th><th>Change</th><th>Why</th></tr></thead><tbody>
+{% for a in applied %}<tr><td>{{ a.where }}</td><td>{{ a.what }}</td><td>{{ a.why }}</td></tr>{% endfor %}
+</tbody></table>
+</div>
+{% endif %}
+
+<h2>Messages in a customer's busiest 24 hours</h2>
+<p class="sub">How many profiles had their busiest 24h window at each message count{% if histogram and histogram[0].after is not none %}, before vs after{% endif %}. A pile-up is {{ policy.pressure_threshold }}+ messages.</p>
+<div class="card">
+  {% if histogram and histogram[0].after is not none %}<div class="legend" style="margin:0 0 14px"><span><i class="k" style="background:var(--s1)"></i>Before</span><span><i class="k" style="background:var(--s2)"></i>After</span></div>{% endif %}
+  <div class="hist">
+  {% for b in histogram %}
+    <div class="bin">
+      <div class="bar b" style="height:{{ b.hb }}%" tabindex="0" data-tip="{{ b.k }} messages: {{ b.before }} profiles{% if b.after is not none %} before{% endif %}"><span>{{ b.before }}</span></div>
+      {% if b.after is not none %}<div class="bar a" style="height:{{ b.ha }}%" tabindex="0" data-tip="{{ b.k }} messages: {{ b.after }} profiles after"><span>{{ b.after }}</span></div>{% endif %}
+    </div>
+  {% endfor %}
+  </div>
+  <div class="xlabels">{% for b in histogram %}<div>{{ b.k }}</div>{% endfor %}</div>
+  <p class="sub" style="text-align:center;font-size:12px;margin-top:4px">Messages in busiest 24h window (one seed)</p>
+  <details><summary>Table view</summary><table><thead><tr><th class="num">Messages</th><th class="num">Profiles before</th>{% if histogram and histogram[0].after is not none %}<th class="num">Profiles after</th>{% endif %}</tr></thead><tbody>
+  {% for b in histogram %}<tr><td class="num">{{ b.k }}</td><td class="num">{{ b.before }}</td>{% if b.after is not none %}<td class="num">{{ b.after }}</td>{% endif %}</tr>{% endfor %}
+  </tbody></table></details>
+</div>
+
+<h2>Which flows land in the same inbox within 24h</h2>
+<p class="sub">Number of profiles who received messages from both flows within {{ policy.pressure_window_hours|int }} hours (before fixes, one seed). Darker = more overlap.</p>
+<div class="card" style="overflow-x:auto">
+<table class="hm"><thead><tr><th></th>{% for c in heatmap.cols %}<th class="col"><span>{{ c }}</span></th>{% endfor %}</tr></thead><tbody>
+{% for r in heatmap.rows %}<tr><th>{{ r.name }}</th>{% for c in r.cells %}{% if c is none %}<td class="empty"></td>{% else %}<td class="cell" style="{% if c.color %}background:{{ c.color }};color:{{ c.ink }}{% endif %}" tabindex="0" data-tip="{{ r.name }} + {{ heatmap.cols[loop.index0] }}: {{ c.n }} profiles">{{ c.n }}</td>{% endif %}{% endfor %}</tr>{% endfor %}
+</tbody></table>
+</div>
+
+<h2>Method and assumptions</h2>
+<div class="card">
+<ul class="method">
+  <li>Flow and segment definitions are read verbatim from Klaviyo's API format (revision 2026-10-15) and replayed by a deterministic discrete-event simulator. The same inputs always produce the same report.</li>
+  <li>Customers are synthetic ({{ scenario_note }}). Their behavior comes from documented, adjustable persona probabilities, not real data. Absolute counts depend on those assumptions; before/after comparisons use the same customers.</li>
+  <li>Smart Sending windows: {% for ch, h in config.smart_sending_hours.items() %}{{ ch }} {{ h|int }}h{% if not loop.last %}, {% endif %}{% endfor %} (account-level setting, not exposed by the API; check your account).</li>
+  <li>Pile-up threshold: {{ policy.pressure_threshold }}+ messages within {{ policy.pressure_window_hours|int }}h. Intent order: {{ policy.intent_order|join(' → ') }}; conversion: {{ policy.conversion_metric }}.</li>
+  <li>Each modeled rule and its source is listed in docs/SEMANTICS.md. Anything unmodeled is counted and shown below, never guessed silently.</li>
+  {% if unknown %}<li>Unmodeled features hit: {% for name, n in unknown %}<code>{{ name }}</code> ({{ n }}){% if not loop.last %}, {% endif %}{% endfor %}</li>{% endif %}
+</ul>
+<p class="sub" style="font-size:12px">Generated {{ generated }} by Flow Wind Tunnel {{ version }}.</p>
+</div>
+</div>
+<div id="tip" role="tooltip"></div>
+</div>
+<script>
+function toggleTheme(){var r=document.documentElement;var dark=r.dataset.theme?r.dataset.theme==='dark':matchMedia('(prefers-color-scheme: dark)').matches;r.dataset.theme=dark?'light':'dark';}
+(function(){var tip=document.getElementById('tip');
+function show(e){var t=e.target.closest('[data-tip]');if(!t){tip.style.display='none';return;}tip.textContent=t.dataset.tip;tip.style.display='block';var r=t.getBoundingClientRect();tip.style.left=Math.min(window.innerWidth-tip.offsetWidth-8,Math.max(8,r.left+r.width/2-tip.offsetWidth/2))+'px';tip.style.top=Math.max(8,r.top-tip.offsetHeight-8)+'px';}
+document.addEventListener('mouseover',show);document.addEventListener('focusin',show);
+document.addEventListener('mouseout',function(e){if(e.target.closest('[data-tip]'))tip.style.display='none';});
+document.addEventListener('focusout',function(){tip.style.display='none';});})();
+</script>
+</body>
+</html>
