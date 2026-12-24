@@ -76,6 +76,16 @@ class TestDelays:
         resume = compute_delay(at(0, 7), 2, "days", NY, until_time="10:00:00")
         assert resume == at(2, 10)
 
+    @pytest.mark.parametrize(("secondary", "exact"), [(0, True), (None, True), (30, False)])
+    def test_unused_secondary_value_is_exact(self, secondary: int | None, exact: bool) -> None:
+        # A live pull returns secondary_value 0 on hour delays and null on day delays.
+        f = metric_flow(
+            "K", "checkout", [delay("d", "1", 2, secondary_value=secondary), email("1")]
+        )
+        r = run(snapshot(f), [TrackEvent(at(0, 9), "p", M["checkout"])])
+        assert r.deliveries[0].time == at(0, 11)
+        assert r.is_exact is exact
+
     def test_until_time_zero_days_rolls_to_next_occurrence(self) -> None:
         assert compute_delay(at(0, 15), 0, "days", NY, until_time="10:00") == at(1, 10)
         assert compute_delay(at(0, 7), 0, "days", NY, until_time="10:00") == at(0, 10)
@@ -410,6 +420,80 @@ class TestEntryAndFilters:
             days=10,
         )
         assert [datetime.fromtimestamp(d.time, NY).day for d in r.deliveries] == [9]
+
+    @staticmethod
+    def _date_flow(offset: int, unit: str, actions: list[dict[str, Any]], entry: str) -> FlowRef:
+        days = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+        return FlowRef(
+            id="B",
+            name="Bday",
+            status="live",
+            definition={
+                "triggers": [
+                    {
+                        "type": "date",
+                        "date_field_type": "profile-property",
+                        "date_profile_property": "properties['birthday']",
+                        "timedelta_unit_before_date": unit,
+                        "timedelta_value_before_date": offset,
+                        "recurrence_frequency": "annually",
+                        "timezone": "profile",
+                        "trigger_time": "09:00:00",
+                        "trigger_days": days,  # what Klaviyo returns when none were chosen
+                    }
+                ],
+                "actions": actions,
+                "entry_action_id": entry,
+            },
+        )
+
+    @staticmethod
+    def _target(aid: str, nxt: str | None, time: str) -> dict[str, Any]:
+        days = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+        return {
+            "id": aid,
+            "type": "target-date",
+            "links": {"next": nxt},
+            "data": {"timezone": "profile", "target_time": time, "target_days": days},
+        }
+
+    def test_target_date_on_the_day_is_exact(self) -> None:
+        # The shape a live pull returned for a flow that starts on the date (2026-12-24).
+        f = self._date_flow(0, "days", [self._target("t", "1", "09:00:00"), email("1")], "t")
+        r = run(snapshot(f), [], profiles=[person(properties={"birthday": "1995-01-07"})])
+        assert [
+            datetime.fromtimestamp(d.time, NY).strftime("%b %d %H:%M") for d in r.deliveries
+        ] == ["Jan 07 09:00"]
+        assert r.is_exact, r.unknown_features
+
+    def test_target_date_waits_for_the_date(self) -> None:
+        actions = [email("1", "t"), self._target("t", "2", "10:00:00"), email("2", smart=False)]
+        f = self._date_flow(3, "days", actions, "1")
+        r = run(snapshot(f), [], profiles=[person(properties={"birthday": "1995-01-10"})])
+        assert [
+            datetime.fromtimestamp(d.time, NY).strftime("%b %d %H:%M") for d in r.deliveries
+        ] == ["Jan 07 09:00", "Jan 10 10:00"]
+        assert r.is_exact, r.unknown_features
+
+    def test_target_date_month_offset_keeps_day_of_month(self) -> None:
+        # Entry is clamped to the 28th (Feb 28 for a Mar 31 date); the anchor is still Mar 31.
+        actions = [email("1", "t"), self._target("t", "2", "09:00:00"), email("2", smart=False)]
+        f = self._date_flow(1, "months", actions, "1")
+        r = run(
+            snapshot(f),
+            [],
+            profiles=[person(properties={"birthday": "1995-03-31"})],
+            days=90,
+        )
+        assert [datetime.fromtimestamp(d.time, NY).strftime("%b %d") for d in r.deliveries] == [
+            "Feb 28",
+            "Mar 31",
+        ]
+
+    def test_target_date_outside_a_date_flow_is_unknown(self) -> None:
+        f = metric_flow("K", "checkout", [self._target("t", "1", "09:00:00"), email("1")])
+        r = run(snapshot(f), [TrackEvent(at(0, 9), "p", M["checkout"])])
+        assert not r.is_exact
 
 
 class TestSending:

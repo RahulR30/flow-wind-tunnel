@@ -35,7 +35,7 @@ evaluates to `UNKNOWN`, the feature is counted in `unknown_features`, and the re
 | List trigger: fires when a profile joins the list; joining a list it is already on does nothing. | Assumption |
 | Segment trigger: fires when a profile newly qualifies. Membership at the simulation start does not trigger. Time-based segments are re-evaluated every 6 h (`segment_refresh_hours`). | Assumption (Klaviyo's refresh timing is not published in the spec) |
 | Events loaded as *history* (before the start) never trigger flows; they only feed conditions. | Design choice |
-| Date trigger: fires `timedelta_value_before_date` days/weeks/months before the date, at `trigger_time` in the trigger's `timezone` (`"profile"` = the profile's own), repeating per `recurrence_frequency`. Changing the date property reschedules. `trigger_days` is reported as unknown. | Spec (fields); Assumption (meaning of `trigger_days`, behaviour on 29 Feb) |
+| Date trigger: fires `timedelta_value_before_date` days/weeks/months before the date, at `trigger_time` in the trigger's `timezone` (`"profile"` = the profile's own), repeating per `recurrence_frequency`. Changing the date property reschedules. `trigger_days` listing all seven days (what Klaviyo returns when none were chosen) restricts nothing; a shorter list is reported as unknown. | Spec (fields); Live pull 2026-12-24 (all seven days by default); Assumption (meaning of a shorter `trigger_days`, behaviour on 29 Feb) |
 
 ## Filters and conditions
 
@@ -55,7 +55,8 @@ evaluates to `UNKNOWN`, the feature is counted in `unknown_features`, and the re
 
 | Action | Simulated as | Source |
 |---|---|---|
-| `time-delay` | Waits `value` minutes/hours (absolute) or days (calendar days, so 9:00 stays 9:00 across DST). With `delay_until_time`, a delay of N ≥ 1 days resumes on the date N days after entry at that time, even if that is less than N × 24 h away; for 0 days it resumes at the next occurrence of that time. Then it advances to the next allowed weekday in `delay_until_weekdays`. | Spec (fields); [Help center](https://help.klaviyo.com/hc/en-us/articles/115003885212) (calendar days with a time of day: "enter at 4 PM, wait 1 day until 3 PM" sends 3 PM the next day; Tuesday + 2 days, Mon/Wed/Fri only, sends Friday); Assumption (across DST, 0 days) |
+| `time-delay` | Waits `value` minutes/hours (absolute) or days (calendar days, so 9:00 stays 9:00 across DST). With `delay_until_time`, a delay of N ≥ 1 days resumes on the date N days after entry at that time, even if that is less than N × 24 h away; for 0 days it resumes at the next occurrence of that time. `secondary_value` 0 or null (what Klaviyo returns when unused) is ignored; any other value is reported as unknown. Then it advances to the next allowed weekday in `delay_until_weekdays`. | Spec (fields); [Help center](https://help.klaviyo.com/hc/en-us/articles/115003885212) (calendar days with a time of day: "enter at 4 PM, wait 1 day until 3 PM" sends 3 PM the next day; Tuesday + 2 days, Mon/Wed/Fri only, sends Friday); Assumption (across DST, 0 days) |
+| `target-date` | The "target date delay" anchor of a date-triggered flow: waits until the day of the date property that triggered this run (entry day plus the trigger's "before" offset; for months, the property's own day of the month) at `target_time` in its `timezone`, or moves on at once if that time has passed. Not gated by the flow filter. In any other kind of flow it is unknown. `target_days` other than all seven days is reported as unknown. | [Help center](https://help.klaviyo.com/hc/en-us/articles/360002732652) ("delays until a certain date"; only one per flow); Live create 2026-12-24 (the API rejects a date-triggered flow without exactly one, even one that starts on the date); Assumption (which occurrence it targets, behaviour when the time has passed) |
 | `conditional-split` | Evaluates `profile_filter` now; follows `next_if_true` / `next_if_false`. | Spec |
 | `trigger-split` | Evaluates `trigger_filter` against the event that started the run. | Spec |
 | `multi-branch-split` | Branches are tried in order and the first whose filter matches is taken; an else-branch matches anything. If nothing matches, the run ends. | Spec (fields); Assumption (first match wins; ending when nothing matches) |
@@ -64,7 +65,7 @@ evaluates to `UNKNOWN`, the feature is counted in `unknown_features`, and the re
 | `update-profile` | Applies `profile_operations` (set/delete), then re-evaluates segments, which can start segment-triggered flows. | Spec (fields) |
 | `list-update` | `on_execution: true` adds to `list_id` (which can start list-triggered flows); `false` removes. | Spec (fields); **Assumption** (the spec says the flag picks add or remove, but not which value is which) |
 | `send-webhook`, `send-internal-alert` | Logged; no effect on the profile. | Design choice |
-| Anything else (`code`, `target-date`, `countdown-delay`, back-in-stock delay...) | Passed through and counted as unknown. Unsupported *branching* actions end the run, because the branch cannot be chosen honestly. | n/a |
+| Anything else (`code`, `countdown-delay`, back-in-stock delay...) | Passed through and counted as unknown. Unsupported *branching* actions end the run, because the branch cannot be chosen honestly. | n/a |
 
 Action status: only `live` actions send. `draft`, `manual` and `disabled` messages are skipped
 with that reason. The spec's default status is `draft`, so a missing status means "does not
