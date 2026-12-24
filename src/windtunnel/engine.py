@@ -16,12 +16,13 @@ The modeled semantics, with the source for each rule, are listed in docs/SEMANTI
 
 from __future__ import annotations
 
+import calendar
 import copy
 import heapq
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
@@ -194,7 +195,7 @@ class SimulationResult:
 
 # Flow-control steps that the profile filter does not gate (see _step).
 _UNGATED_ACTION_TYPES = frozenset(
-    {"time-delay", "conditional-split", "trigger-split", "multi-branch-split"}
+    {"time-delay", "target-date", "conditional-split", "trigger-split", "multi-branch-split"}
 )
 
 _PRIORITY_STIMULUS = 0
@@ -469,7 +470,7 @@ class Simulator:
             self._date_versions[(flow.id, profile.id)] = version
             raw_value = profile.get_property(key)
             tz_name = profile.timezone if trig.timezone in (None, "profile") else trig.timezone
-            if trig.trigger_days:
+            if not _all_weekdays(trig.trigger_days):
                 self.unknown_features[(f"flow:{flow.id}", "date-trigger:trigger_days")] += 1
             for fire_at in _date_trigger_times(
                 raw_value,
@@ -585,6 +586,7 @@ class Simulator:
         self.action_hits[(flow.id, action.id)] += 1
         handler = {
             "time-delay": self._do_delay,
+            "target-date": self._do_target_date,
             "conditional-split": self._do_conditional_split,
             "trigger-split": self._do_trigger_split,
             "multi-branch-split": self._do_multi_branch,
@@ -610,7 +612,7 @@ class Simulator:
         self, now: int, run: Run, flow: Flow, profile: ProfileState, action: Action
     ) -> None:
         data = action.data
-        if data.get("secondary_value") is not None:
+        if data.get("secondary_value"):  # Klaviyo returns 0 or null when unused (live pull)
             self.unknown_features[(f"flow:{flow.id}", "time-delay:secondary_value")] += 1
         tz_name = str(data.get("timezone") or "profile")
         tz = ZoneInfo(profile.timezone if tz_name == "profile" else tz_name)
@@ -628,6 +630,50 @@ class Simulator:
                 profile.id,
                 "delay",
                 f"wait until {_fmt(resume, tz)}",
+                flow.id,
+                action.id,
+                run.id,
+            )
+        )
+        self._push(resume, _PRIORITY_STEP, ("step", run.id, action.next))
+
+    def _do_target_date(
+        self, now: int, run: Run, flow: Flow, profile: ProfileState, action: Action
+    ) -> None:
+        """The "target date delay" of a date-triggered flow: wait until the date itself.
+
+        Help center ("How to create a date property-triggered flow"): the anchor "delays until
+        a certain date", the day of the profile's date property, at its time of day. Klaviyo's
+        API requires exactly one in every date-triggered flow, even one that starts on the
+        date (live, 2026-12-24). The date is the one this run was triggered for: the entry
+        day plus the trigger's "before" offset.
+        """
+        trig = flow.trigger
+        if trig is None or trig.kind != "date":
+            self._do_unsupported(now, run, flow, profile, action)
+            return
+        data = action.data
+        if not _all_weekdays(data.get("target_days")):
+            self.unknown_features[(f"flow:{flow.id}", "target-date:target_days")] += 1
+        tz_name = str(data.get("timezone") or "profile")
+        tz = ZoneInfo(profile.timezone if tz_name == "profile" else tz_name)
+        trig_tz_name = profile.timezone if trig.timezone in (None, "profile") else trig.timezone
+        entry_day = datetime.fromtimestamp(run.entered_at, ZoneInfo(trig_tz_name)).date()
+        raw_date = profile.get_property(trig.date_property) if trig.date_property else None
+        try:
+            dom: int | None = datetime.fromisoformat(str(raw_date)[:10]).day
+        except ValueError:
+            dom = None
+        target_day = _add_offset(entry_day, trig.offset_value, trig.offset_unit, dom)
+        hh, mm, ss = _parse_clock(data.get("target_time")) if data.get("target_time") else (0, 0, 0)
+        target = datetime(target_day.year, target_day.month, target_day.day, hh, mm, ss, tzinfo=tz)
+        resume = max(now, int(target.timestamp()))
+        self._log(
+            TraceEntry(
+                now,
+                profile.id,
+                "delay",
+                f"wait until target date {_fmt(resume, tz)}",
                 flow.id,
                 action.id,
                 run.id,
@@ -926,6 +972,31 @@ def compute_delay(
                 break
             resume = resume + timedelta(days=1)
     return int(resume.timestamp())
+
+
+def _all_weekdays(days: Any) -> bool:
+    """True if a day-of-week list restricts nothing (empty, or all seven days).
+
+    Klaviyo fills ``trigger_days`` and ``target_days`` with all seven days when none were
+    chosen (live pull, 2026-12-24).
+    """
+    return not days or set(WEEKDAYS) <= {str(d).lower() for d in days}
+
+
+def _add_offset(day: date, value: int, unit: str, day_of_month: int | None = None) -> date:
+    """``day`` moved forward by a trigger's "before the date" offset.
+
+    For months, the entry day may have been clamped to the 28th, so the day of the month comes
+    from the date property itself when it is known (clamped to the month's length).
+    """
+    if unit == "weeks":
+        return day + timedelta(weeks=value)
+    if unit == "months":
+        month = day.month - 1 + value
+        year, month = day.year + month // 12, month % 12 + 1
+        dom = min(day_of_month or day.day, calendar.monthrange(year, month)[1])
+        return date(year, month, dom)
+    return day + timedelta(days=value)
 
 
 def _date_trigger_times(

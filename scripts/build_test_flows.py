@@ -175,8 +175,19 @@ def verify_flow_definitions(
                 }
             ],
             "profile_filter": None,
-            "entry_action_id": "d1",
-            "actions": [_email("d1", "Happy birthday", None, template_id, s)],
+            # Klaviyo rejects a date-triggered flow without exactly one "target-date" action
+            # (live, 2026-12-24). It is the help center's "target date delay": an anchor that
+            # waits until the date property's day at target_time.
+            "entry_action_id": "d0",
+            "actions": [
+                {
+                    "id": "d0",
+                    "type": "target-date",
+                    "links": {"next": "d1"},
+                    "data": {"timezone": "profile", "target_time": "09:00:00"},
+                },
+                _email("d1", "Happy birthday", None, template_id, s),
+            ],
         },
     }
 

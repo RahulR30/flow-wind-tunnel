@@ -55,7 +55,8 @@ assumption turns out to be wrong.
    ```
 
    It builds *Welcome* on the account's **Email List**, gives *Browse* a flow filter ("Placed
-   Order zero times since starting this flow") and a list-update step, and leaves the A/B test
+   Order zero times since starting this flow") and a list-update step, starts *Birthday* with
+   the `target-date` anchor the API requires in every date-triggered flow, and leaves the A/B test
    out: add it to *Checkout #1* in the UI, so the next `pull` shows what the UI stores. (The
    spec defines both `ab-test` and `content-experiment` actions; the simulator models only
    `ab-test` and would report the other as unknown.)
@@ -141,9 +142,10 @@ Email List. Only Welcome #2 depends on T0's time of day (checked for 13:00 and 2
 | Read key works (`pull`) | Pass | 2026-12-24 | New free account: 0 flows, 11 built-in metrics, 3 lists (Email List, Text Messaging List, Preview List), 4 default segments. The 4 live segment definitions evaluate with no unknown features. The account also has metrics named `$started_checkout` and `$placed_order`, which the simulator ignores (it matches names exactly). |
 | Test metrics created (`track --backfill`) | Pass | 2026-12-24 | All four appeared in a second `pull` within ~20 s. |
 | "Wait N days until a time" | **Fixed** | 2026-12-24 | Found before the live test, while recording predictions: the simulator moved to the *next* occurrence of the time after N × 24 h, so someone entering after 10:00 waited an extra day. Klaviyo's help center says such delays count calendar days (enter 4 PM, "wait 1 day until 3 PM" sends 3 PM the next day). Fixed; demo numbers in the README moved slightly (e.g. suppressed high-intent messages 260 ± 12 to 264 ± 14). Still to confirm live with Welcome #2. |
-| Definitions pulled | | | |
-| `trigger_time` format | | | |
-| `on_execution` meaning | | | |
+| Definitions pulled | Pass, with fixes | 2026-12-24 | 4/4 flows created through the API (flow status `draft`), all with non-empty definitions. The first `--yes` run failed on Birthday: *"A flow with a date trigger must have exactly one target date action"*; the builder now adds one. The default `audit` simulates only `live` flows, so it said nothing about these drafts; simulating them as live with the previous engine reported WT007 (not exact) for 3 of 4 flows: `target-date` not modeled, `trigger_days` and `secondary_value` flagged although Klaviyo fills them with no-op values (all seven days; 0 on hour delays, null on day delays). All three fixed (SEMANTICS.md); the same check is now exact. Klaviyo also added `internal_metric_id` to the date trigger, and gave every email its own copy of the template. |
+| `trigger_time` format | Pass | 2026-12-24 | `"09:00:00"` with `timezone: "profile"` (echoed as sent), plus `trigger_days` with all seven days. The `target-date` action stores `target_time: "09:00:00"`, `timezone`, and `target_days`. |
+| `on_execution` meaning | Open | 2026-12-24 | Sent `true`, read back `true`: that only shows the value round-trips. Whether `true` means "add" needs the flow builder's label or the live run (the simulator predicts wt1 is added to WT Browsers). |
+| Re-entry on a list-triggered flow | Open | 2026-12-24 | WT Welcome was created with `reentry_criteria: {unit: alltime, duration: 1}` (the SDK model keeps it), but `GET /api/flows/{id}` returns no `reentry_criteria` for it. The simulator treats missing criteria as "re-entry allowed" (SEMANTICS.md), which matters only if a profile re-joins Email List. Not exercised by this test. |
 | Smart Sending windows | | | |
 | Maya sequence matches trace | | | |
 | Checkout reminder suppressed as predicted | | | |
