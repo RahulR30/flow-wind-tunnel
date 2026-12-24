@@ -126,11 +126,11 @@ uv run windtunnel apply snapshot.json fixed.json --mode draft --yes    # creates
 
 From the simulator, for the flows `scripts/build_test_flows.py` creates (all live, Smart
 Sending 16 h, profile timezone = account timezone, America/Los_Angeles). T0 is when wt1 joins
-Email List. The predictions do not depend on T0's time of day (checked for 13:00 and 20:00).
+Email List. Only Welcome #2 depends on T0's time of day (checked for 13:00 and 20:00).
 
 | Profile | Stimuli (minutes after T0) | Predicted |
 |---|---|---|
-| wt1 | joins Email List 0, Viewed Product 5, Added to Cart 20, Started Checkout 30 | Welcome #1 **sent** at 0; Browse #1 **skipped, Smart Sending** at 65; Checkout #1 and Checkout #2 **skipped, Smart Sending** at 150; Welcome #2 **sent** at 10:00 on the next calendar day |
+| wt1 | joins Email List 0, Viewed Product 5, Added to Cart 20, Started Checkout 30 | Welcome #1 **sent** at 0; Browse #1 **skipped, Smart Sending** at 65; Checkout #1 and Checkout #2 **skipped, Smart Sending** at 150; Welcome #2 at 10:00 on the next calendar day: **sent** if that is 16 h or more after Welcome #1 (T0 at or before 18:00), otherwise **skipped, Smart Sending** |
 | wt2 | Started Checkout 40, Placed Order 70 | Checkout #1 **sent** at 160 (after the order: the flow has no exit); split takes the NO path; "Thanks for your order" **skipped, Smart Sending** at 160 |
 | wt3 | Viewed Product 45, Placed Order 65 | Browse #1 **skipped, flow filter** at 105; list update **skipped, flow filter** (not added to WT Browsers) |
 
