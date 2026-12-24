@@ -46,6 +46,20 @@ assumption turns out to be wrong.
    - *Birthday*: date trigger on a `birthday` profile property, sent at a time of day you choose.
    - Add one **list-update** action ("add to list") and one **A/B test** email to any flow.
 
+   Or create them through the API (needs a key with Flows, Templates and Lists write access;
+   every action is created in draft):
+
+   ```bash
+   uv run python scripts/build_test_flows.py          # dry run
+   uv run python scripts/build_test_flows.py --yes
+   ```
+
+   It builds *Welcome* on the account's **Email List**, gives *Browse* a flow filter ("Placed
+   Order zero times since starting this flow") and a list-update step, and leaves the A/B test
+   out: add it to *Checkout #1* in the UI, so the next `pull` shows what the UI stores. (The
+   spec defines both `ab-test` and `content-experiment` actions; the simulator models only
+   `ab-test` and would report the other as unknown.)
+
 ## 1. Pull: does the read path work?
 
 ```bash
@@ -108,12 +122,25 @@ uv run windtunnel apply snapshot.json fixed.json --mode draft --yes    # creates
 - [ ] Only then, and only on a test flow: `--mode patch --yes` edits the action in place.
       Confirm the change in the UI.
 
+## Predictions, recorded before the live test
+
+From the simulator, for the flows `scripts/build_test_flows.py` creates (all live, Smart
+Sending 16 h, profile timezone = account timezone, America/Los_Angeles). T0 is when wt1 joins
+Email List. The predictions do not depend on T0's time of day (checked for 13:00 and 20:00).
+
+| Profile | Stimuli (minutes after T0) | Predicted |
+|---|---|---|
+| wt1 | joins Email List 0, Viewed Product 5, Added to Cart 20, Started Checkout 30 | Welcome #1 **sent** at 0; Browse #1 **skipped, Smart Sending** at 65; Checkout #1 and Checkout #2 **skipped, Smart Sending** at 150; Welcome #2 **sent** at 10:00 on the next calendar day |
+| wt2 | Started Checkout 40, Placed Order 70 | Checkout #1 **sent** at 160 (after the order: the flow has no exit); split takes the NO path; "Thanks for your order" **skipped, Smart Sending** at 160 |
+| wt3 | Viewed Product 45, Placed Order 65 | Browse #1 **skipped, flow filter** at 105; list update **skipped, flow filter** (not added to WT Browsers) |
+
 ## Results
 
 | Check | Result | Date | Notes |
 |---|---|---|---|
 | Read key works (`pull`) | Pass | 2026-12-24 | New free account: 0 flows, 11 built-in metrics, 3 lists (Email List, Text Messaging List, Preview List), 4 default segments. The 4 live segment definitions evaluate with no unknown features. The account also has metrics named `$started_checkout` and `$placed_order`, which the simulator ignores (it matches names exactly). |
 | Test metrics created (`track --backfill`) | Pass | 2026-12-24 | All four appeared in a second `pull` within ~20 s. |
+| "Wait N days until a time" | **Fixed** | 2026-12-24 | Found before the live test, while recording predictions: the simulator moved to the *next* occurrence of the time after N × 24 h, so someone entering after 10:00 waited an extra day. Klaviyo's help center says such delays count calendar days (enter 4 PM, "wait 1 day until 3 PM" sends 3 PM the next day). Fixed; demo numbers in the README moved slightly (e.g. suppressed high-intent messages 260 ± 12 to 264 ± 14). Still to confirm live with Welcome #2. |
 | Definitions pulled | | | |
 | `trigger_time` format | | | |
 | `on_execution` meaning | | | |

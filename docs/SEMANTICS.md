@@ -55,7 +55,7 @@ evaluates to `UNKNOWN`, the feature is counted in `unknown_features`, and the re
 
 | Action | Simulated as | Source |
 |---|---|---|
-| `time-delay` | Waits `value` minutes/hours (absolute) or days (calendar days, so 9:00 stays 9:00 across DST), then advances to `delay_until_time`, then to the next allowed weekday in `delay_until_weekdays`. | Spec (fields); Assumption (calendar days across DST, order of steps) |
+| `time-delay` | Waits `value` minutes/hours (absolute) or days (calendar days, so 9:00 stays 9:00 across DST). With `delay_until_time`, a delay of N ≥ 1 days resumes on the date N days after entry at that time, even if that is less than N × 24 h away; for 0 days it resumes at the next occurrence of that time. Then it advances to the next allowed weekday in `delay_until_weekdays`. | Spec (fields); [Help center](https://help.klaviyo.com/hc/en-us/articles/115003885212) (calendar days with a time of day: "enter at 4 PM, wait 1 day until 3 PM" sends 3 PM the next day; Tuesday + 2 days, Mon/Wed/Fri only, sends Friday); Assumption (across DST, 0 days) |
 | `conditional-split` | Evaluates `profile_filter` now; follows `next_if_true` / `next_if_false`. | Spec |
 | `trigger-split` | Evaluates `trigger_filter` against the event that started the run. | Spec |
 | `multi-branch-split` | Branches are tried in order and the first whose filter matches is taken; an else-branch matches anything. If nothing matches, the run ends. | Spec (fields); Assumption (first match wins; ending when nothing matches) |

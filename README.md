@@ -38,10 +38,10 @@ that are easy to make. Across 2,001 synthetic shoppers per seed, 30 days, 3 seed
 
 | | Before | After the fix plan |
 |---|---|---|
-| High-intent messages (cart/checkout) silently suppressed | 260 ± 12 | 0.3 ± 0.6 |
+| High-intent messages (cart/checkout) silently suppressed | 264 ± 14 | 0.7 ± 1.2 |
 | Reminders sent after the customer had already bought | 393 ± 13 | 0 |
-| Shoppers getting 3+ messages in 24 h | 7.9% ± 0.3 | 4.4% ± 0.7 |
-| Marketing messages sent | 6,819 ± 55 | 6,863 ± 34 |
+| Shoppers getting 3+ messages in 24 h | 7.9% ± 0.5 | 4.5% ± 0.4 |
+| Marketing messages sent | 6,851 ± 66 | 6,902 ± 46 |
 
 *(mean ± standard deviation across seeds; reproduce with `uv run windtunnel demo`.)*
 
@@ -67,8 +67,8 @@ suppressed: turn Smart Sending off on Checkout #1. `simulate_change` evaluates i
 shoppers ([examples/naive_change.py](examples/naive_change.py), 501 shoppers × 3 seeds):
 
 ```
-pct_profiles_over_pressure_threshold     8.847 ->    16.37  worse on every seed
-high_intent_messages_suppressed         63.667 ->    0.667  better on every seed
+pct_profiles_over_pressure_threshold     8.913 ->    16.57  worse on every seed
+high_intent_messages_suppressed         66.333 ->      3.0  better on every seed
 post_conversion_sends                   94.667 ->  170.333  worse on every seed
 ```
 
