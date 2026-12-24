@@ -27,7 +27,16 @@ assumption turns out to be wrong.
    Placed Order** (the demo also uses a list named **Newsletter**). If your account does not
    have them yet, send one event of each for a profile that is your own address, using
    `POST /api/events` (scope `events:write`), so the metrics exist. Without them, `audit`
-   stops with "Cannot build synthetic customers".
+   stops with "Cannot build synthetic customers". `windtunnel track` sends one event;
+   `--backfill` records it without triggering any flow:
+
+   ```bash
+   uv run windtunnel track --email you@yourdomain --metric "Placed Order" \
+       --prop "ProductName=Summit Down Parka" --prop '$value=249' --backfill
+   ```
+
+   Synthetic shoppers join the list named **Newsletter** if there is one; otherwise the list
+   that triggers a live list-triggered flow (on a new account, usually **Email List**).
 4. In the Klaviyo UI, build these small flows. Leave their messages in **draft** or **manual**
    until step 3.
    - *Welcome*: list trigger, email, delay "1 day until 10:00", email.
@@ -103,6 +112,8 @@ uv run windtunnel apply snapshot.json fixed.json --mode draft --yes    # creates
 
 | Check | Result | Date | Notes |
 |---|---|---|---|
+| Read key works (`pull`) | Pass | 2026-12-24 | New free account: 0 flows, 11 built-in metrics, 3 lists (Email List, Text Messaging List, Preview List), 4 default segments. The 4 live segment definitions evaluate with no unknown features. The account also has metrics named `$started_checkout` and `$placed_order`, which the simulator ignores (it matches names exactly). |
+| Test metrics created (`track --backfill`) | Pass | 2026-12-24 | All four appeared in a second `pull` within ~20 s. |
 | Definitions pulled | | | |
 | `trigger_time` format | | | |
 | `on_execution` meaning | | | |

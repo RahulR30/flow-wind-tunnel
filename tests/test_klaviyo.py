@@ -221,6 +221,30 @@ def test_create_payload_is_a_draft_copy(fake: FakeKlaviyo, client: KlaviyoClient
     assert created["data"]["brand_new_field"] == [1, 2]
 
 
+def test_create_event_payload(fake: FakeKlaviyo, client: KlaviyoClient) -> None:
+    fake.respond(202, None)
+    client.create_event("me@example.com", "Placed Order", {"$value": 249.0}, backfill=True)
+    seen = fake.seen[0]
+    assert (seen.method, seen.path) == ("POST", "/api/events")
+    attrs = seen.body["data"]["attributes"]
+    assert attrs["metric"]["data"]["attributes"]["name"] == "Placed Order"
+    assert attrs["profile"]["data"]["attributes"]["email"] == "me@example.com"
+    assert attrs["properties"] == {"$value": 249.0}
+    assert attrs["backfill"] is True
+
+
+def test_cli_track_parses_props(fake: FakeKlaviyo, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake.respond(202, None)
+    _point_cli_at(monkeypatch, fake)
+    args = ["track", "--email", "me@example.com", "--metric", "Viewed Product"]
+    args += ["--prop", "ProductName=Summit Down Parka", "--prop", "$value=249"]
+    result = CliRunner().invoke(app, args)
+    assert result.exit_code == 0, result.output
+    attrs = fake.seen[0].body["data"]["attributes"]
+    assert attrs["properties"] == {"ProductName": "Summit Down Parka", "$value": 249}
+    assert not attrs.get("backfill")
+
+
 def test_next_cursor_and_error_detail() -> None:
     assert _next_cursor(None) is None
     assert _next_cursor("https://a.klaviyo.com/api/flows?page%5Bcursor%5D=x%3D") == "x="

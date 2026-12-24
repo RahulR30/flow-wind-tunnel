@@ -151,3 +151,18 @@ class TestFixes:
             assert statuses and set(statuses) == {"draft"}, flow.name
         live = to_create_definition(demo_snapshot.flows[0].definition, force_draft=False)
         assert "live" in {a["data"].get("status") for a in live["actions"]}
+
+
+def test_signup_list_falls_back_to_welcome_trigger(demo_snapshot: AccountSnapshot) -> None:
+    from windtunnel.population import signup_list_id
+
+    newsletter = signup_list_id(demo_snapshot)
+    assert newsletter is not None
+    lists = [  # a real account's default list name
+        lst.model_copy(update={"name": "Email List"}) if lst.id == newsletter else lst
+        for lst in demo_snapshot.lists
+    ]
+    renamed = demo_snapshot.model_copy(update={"lists": lists})
+    assert signup_list_id(renamed) == newsletter  # found through the live list-triggered flow
+    drafts = [f.model_copy(update={"status": "draft"}) for f in renamed.flows]
+    assert signup_list_id(renamed.model_copy(update={"flows": drafts})) is None

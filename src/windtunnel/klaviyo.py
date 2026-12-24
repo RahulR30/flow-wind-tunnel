@@ -8,7 +8,8 @@ Scope is deliberately small: read what the simulator needs, and write back fixes
   ``FlowCreateQuery``). Tests check that converting a definition into those models changes
   nothing, including fields the SDK does not know about.
 * Auth: private API key from the KLAVIYO_API_KEY environment variable (never logged).
-  Scopes: flows:read, segments:read, metrics:read, lists:read; flows:write for apply.
+  Scopes: flows:read, segments:read, metrics:read, lists:read; flows:write for apply;
+  events:write for ``track`` (test events on your own profiles, see docs/VERIFY.md).
 * Rate limits: the SDK retries 429/5xx (honouring Retry-After); on top of that, calls are
   paced to each endpoint's published limits so they rarely reach a 429 at all.
 * Proxies: the SDK does not read proxy settings from the environment, so HTTPS_PROXY /
@@ -23,6 +24,7 @@ import time
 import urllib.request
 from collections import deque
 from collections.abc import Callable, Iterator, Mapping
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
@@ -40,6 +42,7 @@ RATE_LIMITS: Mapping[str, tuple[int, int]] = {
     "flows-read": (3, 60),
     "flows-write": (1, 15),  # POST /api/flows; also 100/day
     "flow-actions-write": (3, 60),
+    "events-write": (350, 3500),
     "default": (10, 150),
 }
 
@@ -282,6 +285,46 @@ class KlaviyoClient:
             "flows-write", self._sdk.Flows.create_flow, query
         )
         return result or {}
+
+    @staticmethod
+    def event_payload(
+        email: str,
+        metric: str,
+        properties: Mapping[str, Any] | None = None,
+        *,
+        time: datetime | None = None,
+        unique_id: str | None = None,
+        backfill: bool = False,
+    ) -> dict[str, Any]:
+        """Body of ``POST /api/events``. ``backfill`` records the event without triggering flows."""
+        attrs: dict[str, Any] = {
+            "properties": dict(properties or {}),
+            "metric": {"data": {"type": "metric", "attributes": {"name": metric}}},
+            "profile": {"data": {"type": "profile", "attributes": {"email": email}}},
+        }
+        if time is not None:
+            attrs["time"] = time.isoformat()
+        if unique_id is not None:
+            attrs["unique_id"] = unique_id
+        if backfill:
+            attrs["backfill"] = True
+        return {"data": {"type": "event", "attributes": attrs}}
+
+    def create_event(
+        self,
+        email: str,
+        metric: str,
+        properties: Mapping[str, Any] | None = None,
+        *,
+        time: datetime | None = None,
+        unique_id: str | None = None,
+        backfill: bool = False,
+    ) -> None:
+        payload = self.event_payload(
+            email, metric, properties, time=time, unique_id=unique_id, backfill=backfill
+        )
+        query = self._models.EventCreateQueryV2.from_dict(payload)
+        self._call("events-write", self._sdk.Events.create_event, query)
 
 
 def _next_cursor(next_url: str | None) -> str | None:
