@@ -160,8 +160,10 @@ Open `report.html` in a browser. Then trace Maya:
 uv run windtunnel trace src/windtunnel/data/demo_account.json --profile maya
 ```
 
-**Your own account.** Create a private API key with `flows:read`, `segments:read`,
-`lists:read` and `metrics:read`, plus `flows:write` only if you will apply fixes:
+**Your own account.** Create a private API key (Settings → API keys → Create Private API Key
+→ Custom Key) with read access to Flows, Segments, Lists and Metrics. `apply --yes` also needs
+read/write access to Flows; Klaviyo cannot add scopes to an existing key, so use a separate key
+for writing:
 
 ```bash
 export KLAVIYO_API_KEY=pk_your_key_here

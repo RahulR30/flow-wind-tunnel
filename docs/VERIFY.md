@@ -10,9 +10,13 @@ assumption turns out to be wrong.
 
 ## 0. Set up
 
-1. Create a free Klaviyo account and a **private API key** (Settings → API keys) with these scopes:
-   `flows:read`, `segments:read`, `lists:read`, `metrics:read` (read-only, for `pull`), and
-   `flows:write` only when you get to step 4. Each endpoint's scope comes from the spec.
+1. Create a free Klaviyo account and a **private API key**: organization name (lower left) →
+   Settings → API keys → Create Private API Key → Custom Key. Give it **Read** access to Flows,
+   Segments, Lists and Metrics (for `pull`), and **Read/Write** to Events if you will send the
+   test events in item 3. Copy the key from the confirmation page: Klaviyo never shows it
+   again, and a key's scopes cannot be edited later
+   ([help article](https://help.klaviyo.com/hc/en-us/articles/7423954176283)), so step 4 uses
+   a second key. Each endpoint's scope comes from the spec.
 2. Set the key in your shell (never commit it):
 
    ```bash
@@ -78,7 +82,9 @@ on the static rules and the collision map instead of exact predictions.
 
 ## 4. Write path
 
-Add the `flows:write` scope to the key first.
+Klaviyo does not let you add scopes to an existing key, so create a second private key with
+**Read/Write** access to Flows (plus Read to Segments, Lists and Metrics) and set
+`KLAVIYO_API_KEY` to it for this step. Delete it afterwards if you no longer need it.
 
 ```bash
 uv run windtunnel fix snapshot.json --out fixed.json --report fix-report.html
