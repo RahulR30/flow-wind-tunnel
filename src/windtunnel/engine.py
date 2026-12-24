@@ -897,8 +897,11 @@ def compute_delay(
 ) -> int:
     """Resume time for a Klaviyo time-delay action.
 
-    Wait ``value`` units; then, if ``until_time`` is set, advance to the next occurrence of that
-    local time; then, if ``weekdays`` is set, advance whole days until an allowed weekday.
+    Wait ``value`` units; then, if ``weekdays`` is set, advance whole days until an allowed
+    weekday. With ``until_time``, a delay in days counts calendar days: it resumes on the date
+    ``value`` days after entry, at that local time, even if that is less than ``value`` x 24 h
+    away (Klaviyo's example: enter at 4 PM, "wait 1 day until 3 PM", sent 3 PM the next day).
+    For 0 days, or a delay in hours or minutes, it resumes at the next occurrence of that time.
     """
     if unit not in DELAY_UNIT_SECONDS:
         raise SimulationError(f"Unknown delay unit {unit!r}")
@@ -912,7 +915,8 @@ def compute_delay(
     if until_time:
         hh, mm, ss = _parse_clock(until_time)
         candidate = resume.replace(hour=hh, minute=mm, second=ss, microsecond=0)
-        if candidate < resume:
+        calendar_days = unit == "days" and value > 0
+        if candidate < resume and not calendar_days:
             candidate = (candidate + timedelta(days=1)).replace(hour=hh, minute=mm, second=ss)
         resume = candidate
     allowed = {w.lower() for w in weekdays or []}

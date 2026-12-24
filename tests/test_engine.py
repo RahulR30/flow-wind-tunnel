@@ -66,9 +66,26 @@ class TestDelays:
     def test_plain_delay(self) -> None:
         assert compute_delay(START, 2, "hours", NY) == START + 2 * HOUR
 
-    def test_until_time_rolls_to_next_day(self) -> None:
+    def test_until_time_counts_calendar_days(self) -> None:
+        # Klaviyo's help-center example: enter at 4 PM, "wait 1 day until 3 PM" -> 3 PM the
+        # next day, 23 hours later (not the day after).
+        resume = compute_delay(at(0, 16), 1, "days", NY, until_time="15:00:00")
+        assert resume == at(1, 15)
         resume = compute_delay(at(0, 15), 1, "days", NY, until_time="10:00:00")
-        assert datetime.fromtimestamp(resume, NY).strftime("%a %H:%M") == "Wed 10:00"
+        assert resume == at(1, 10)
+        resume = compute_delay(at(0, 7), 2, "days", NY, until_time="10:00:00")
+        assert resume == at(2, 10)
+
+    def test_until_time_zero_days_rolls_to_next_occurrence(self) -> None:
+        assert compute_delay(at(0, 15), 0, "days", NY, until_time="10:00") == at(1, 10)
+        assert compute_delay(at(0, 7), 0, "days", NY, until_time="10:00") == at(0, 10)
+
+    def test_weekdays_help_center_example(self) -> None:
+        # Enter on a Tuesday, wait 2 days, send only Mon/Wed/Fri -> Friday.
+        tuesday = at(1, 12)
+        assert datetime.fromtimestamp(tuesday, NY).strftime("%a") == "Tue"
+        resume = compute_delay(tuesday, 2, "days", NY, weekdays=["monday", "wednesday", "friday"])
+        assert datetime.fromtimestamp(resume, NY).strftime("%a %H:%M") == "Fri 12:00"
 
     def test_until_time_same_day_when_still_ahead(self) -> None:
         resume = compute_delay(at(0, 7), 1, "hours", NY, until_time="10:00")

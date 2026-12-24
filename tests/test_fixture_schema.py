@@ -91,3 +91,26 @@ def test_fixed_and_create_definitions_match_schema(
         for definition in (flow.definition, to_create_definition(flow.definition)):
             errors = list(validator.iter_errors(definition))
             assert not errors, f"{flow.name}: {errors[0].message}"
+
+
+def test_verification_flows_match_schema(validator: Any) -> None:
+    """The flows scripts/build_test_flows.py creates in a live account (docs/VERIFY.md)."""
+    import importlib.util
+    from pathlib import Path
+
+    path = Path(__file__).parent.parent / "scripts" / "build_test_flows.py"
+    spec = importlib.util.spec_from_file_location("build_test_flows", path)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    metrics = {"Viewed Product": "M1", "Started Checkout": "M2", "Placed Order": "M3"}
+    sender = {"from_email": "me@example.com", "from_label": "Me"}
+    defs = module.verify_flow_definitions(metrics, "L1", "L2", "T1", sender)
+    assert set(defs) == {"WT Welcome", "WT Browse", "WT Checkout", "WT Birthday"}
+    for name, definition in defs.items():
+        create = to_create_definition(definition)
+        for candidate in (definition, create):
+            errors = list(validator.iter_errors(candidate))
+            assert not errors, f"{name}: {errors[0].message} at {list(errors[0].path)}"
+        statuses = [a["data"].get("status") for a in create["actions"] if "status" in a["data"]]
+        assert statuses and set(statuses) == {"draft"}
