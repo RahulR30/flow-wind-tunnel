@@ -299,6 +299,20 @@ def pull(
     console.print(f"Saved {len(snap.flows)} flows, {len(snap.segments)} segments to {out}")
 
 
+def _key_values(items: list[str] | None, option: str) -> dict[str, object]:
+    """Parse key=value pairs; values are JSON when they parse as JSON, otherwise strings."""
+    out: dict[str, object] = {}
+    for item in items or []:
+        key, sep, raw = item.partition("=")
+        if not sep or not key:
+            raise typer.BadParameter(f"{option} must be key=value, got {item!r}")
+        try:
+            out[key] = json.loads(raw)
+        except ValueError:
+            out[key] = raw
+    return out
+
+
 @app.command()
 def track(
     email: Annotated[str, typer.Option(help="Profile email. Use only your own addresses.")],
@@ -310,6 +324,10 @@ def track(
             "when possible, so $value=249 is a number."
         ),
     ] = None,
+    profile_prop: Annotated[
+        list[str] | None,
+        typer.Option(help="Profile property to set with the event, as key=value (repeatable)."),
+    ] = None,
     backfill: Annotated[
         bool,
         typer.Option(help="Record the event without triggering any flow (creates the metric)."),
@@ -318,17 +336,14 @@ def track(
     """Send one test event to Klaviyo (needs events:write). For docs/VERIFY.md only."""
     from windtunnel.klaviyo import KlaviyoClient
 
-    props: dict[str, object] = {}
-    for item in prop or []:
-        key, sep, raw = item.partition("=")
-        if not sep or not key:
-            raise typer.BadParameter(f"--prop must be key=value, got {item!r}")
-        try:
-            props[key] = json.loads(raw)
-        except ValueError:
-            props[key] = raw
     with _klaviyo_errors(), KlaviyoClient() as client:
-        client.create_event(email, metric, props, backfill=backfill)
+        client.create_event(
+            email,
+            metric,
+            _key_values(prop, "--prop"),
+            backfill=backfill,
+            profile_properties=_key_values(profile_prop, "--profile-prop"),
+        )
     note = " (backfill: no flows triggered)" if backfill else ""
     console.print(f"Sent {metric!r} for {email}{note}")
 

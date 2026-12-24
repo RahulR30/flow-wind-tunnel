@@ -295,12 +295,20 @@ class KlaviyoClient:
         time: datetime | None = None,
         unique_id: str | None = None,
         backfill: bool = False,
+        profile_properties: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Body of ``POST /api/events``. ``backfill`` records the event without triggering flows."""
+        """Body of ``POST /api/events``. ``backfill`` records the event without triggering flows.
+
+        ``profile_properties`` are set on the profile along with the event (the endpoint
+        creates or updates the profile), which needs no profiles scope.
+        """
+        profile: dict[str, Any] = {"email": email}
+        if profile_properties:
+            profile["properties"] = dict(profile_properties)
         attrs: dict[str, Any] = {
             "properties": dict(properties or {}),
             "metric": {"data": {"type": "metric", "attributes": {"name": metric}}},
-            "profile": {"data": {"type": "profile", "attributes": {"email": email}}},
+            "profile": {"data": {"type": "profile", "attributes": profile}},
         }
         if time is not None:
             attrs["time"] = time.isoformat()
@@ -319,9 +327,16 @@ class KlaviyoClient:
         time: datetime | None = None,
         unique_id: str | None = None,
         backfill: bool = False,
+        profile_properties: Mapping[str, Any] | None = None,
     ) -> None:
         payload = self.event_payload(
-            email, metric, properties, time=time, unique_id=unique_id, backfill=backfill
+            email,
+            metric,
+            properties,
+            time=time,
+            unique_id=unique_id,
+            backfill=backfill,
+            profile_properties=profile_properties,
         )
         query = self._models.EventCreateQueryV2.from_dict(payload)
         self._call("events-write", self._sdk.Events.create_event, query)
