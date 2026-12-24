@@ -238,11 +238,14 @@ def test_cli_track_parses_props(fake: FakeKlaviyo, monkeypatch: pytest.MonkeyPat
     _point_cli_at(monkeypatch, fake)
     args = ["track", "--email", "me@example.com", "--metric", "Viewed Product"]
     args += ["--prop", "ProductName=Summit Down Parka", "--prop", "$value=249"]
+    args += ["--profile-prop", "birthday=2000-12-27"]
     result = CliRunner().invoke(app, args)
     assert result.exit_code == 0, result.output
     attrs = fake.seen[0].body["data"]["attributes"]
     assert attrs["properties"] == {"ProductName": "Summit Down Parka", "$value": 249}
     assert not attrs.get("backfill")
+    profile = attrs["profile"]["data"]["attributes"]
+    assert profile["properties"] == {"birthday": "2000-12-27"}
 
 
 def test_next_cursor_and_error_detail() -> None:
