@@ -66,7 +66,7 @@ def _scenarios(
 _STATUS_HINTS = {
     401: "The API key was rejected. Check KLAVIYO_API_KEY is a private key (pk_...).",
     403: "The key lacks a scope. Reads need flows:read, segments:read, lists:read and "
-    "metrics:read; apply also needs flows:write.",
+    "metrics:read; apply also needs flows:write; track needs events:write.",
     429: "Klaviyo kept rate-limiting after several retries. Wait a minute and run it again.",
 }
 
@@ -297,6 +297,40 @@ def pull(
         )
     save_snapshot(snap, out)
     console.print(f"Saved {len(snap.flows)} flows, {len(snap.segments)} segments to {out}")
+
+
+@app.command()
+def track(
+    email: Annotated[str, typer.Option(help="Profile email. Use only your own addresses.")],
+    metric: Annotated[str, typer.Option(help="Metric name, e.g. 'Started Checkout'.")],
+    prop: Annotated[
+        list[str] | None,
+        typer.Option(
+            help="Event property as key=value (repeatable). Values are parsed as JSON "
+            "when possible, so $value=249 is a number."
+        ),
+    ] = None,
+    backfill: Annotated[
+        bool,
+        typer.Option(help="Record the event without triggering any flow (creates the metric)."),
+    ] = False,
+) -> None:
+    """Send one test event to Klaviyo (needs events:write). For docs/VERIFY.md only."""
+    from windtunnel.klaviyo import KlaviyoClient
+
+    props: dict[str, object] = {}
+    for item in prop or []:
+        key, sep, raw = item.partition("=")
+        if not sep or not key:
+            raise typer.BadParameter(f"--prop must be key=value, got {item!r}")
+        try:
+            props[key] = json.loads(raw)
+        except ValueError:
+            props[key] = raw
+    with _klaviyo_errors(), KlaviyoClient() as client:
+        client.create_event(email, metric, props, backfill=backfill)
+    note = " (backfill: no flows triggered)" if backfill else ""
+    console.print(f"Sent {metric!r} for {email}{note}")
 
 
 @app.command()

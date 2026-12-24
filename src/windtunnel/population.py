@@ -89,7 +89,7 @@ class PopulationConfig:
     size: int = 500
     seed: int = 7
     personas: tuple[Persona, ...] = DEFAULT_PERSONAS
-    newsletter_list: str = "Newsletter"
+    newsletter_list: str = "Newsletter"  # falls back to a live flow's trigger list
     birthday_property: str = "birthday"
     birthday_prob: float = 0.3
     sms_opt_in_prob: float = 0.35  # share of profiles with a phone number and SMS consent
@@ -113,6 +113,26 @@ def _local_time(rng: random.Random, day_start: int, tz: ZoneInfo, hours: tuple[i
     return int(base.replace(hour=hour, minute=rng.randint(0, 59), second=0).timestamp())
 
 
+def signup_list_id(snapshot: AccountSnapshot, name: str = "Newsletter") -> str | None:
+    """The list synthetic shoppers join: the one called ``name`` if the account has it.
+
+    Otherwise the list that triggers a live list-triggered flow (a real account's signup list
+    is rarely called "Newsletter", and without this its welcome flow would never run). If
+    several lists trigger flows, the first flow in the snapshot decides.
+    """
+    named = next((lst.id for lst in snapshot.lists if lst.name == name), None)
+    if named:
+        return named
+    known = {lst.id for lst in snapshot.lists}
+    for flow in snapshot.flows:
+        if flow.status != "live":
+            continue
+        for trig in flow.definition.get("triggers") or []:
+            if trig.get("type") == "list" and str(trig.get("id")) in known:
+                return str(trig["id"])
+    return None
+
+
 def generate_population(
     snapshot: AccountSnapshot, start: int, days: int, config: PopulationConfig
 ) -> Scenario:
@@ -128,9 +148,7 @@ def generate_population(
     viewed, added, checkout, placed = (
         str(m[k]) for k in ("Viewed Product", "Added to Cart", "Started Checkout", "Placed Order")
     )
-    newsletter = next(
-        (lst.id for lst in snapshot.lists if lst.name == config.newsletter_list), None
-    )
+    newsletter = signup_list_id(snapshot, config.newsletter_list)
 
     profiles: list[ProfileState] = []
     stimuli: list[Stimulus] = []
@@ -228,7 +246,7 @@ def maya_scenario(snapshot: AccountSnapshot, start: int) -> tuple[ProfileState, 
         n: str(snapshot.metric_id(n))
         for n in ("Viewed Product", "Added to Cart", "Started Checkout", "Placed Order")
     }
-    newsletter = next((lst.id for lst in snapshot.lists if lst.name == "Newsletter"), None)
+    newsletter = signup_list_id(snapshot)
     parka = {"ProductName": "Summit Down Parka", "Categories": ["Jackets"], "$value": 249.0}
     profile = ProfileState(
         id="maya",
