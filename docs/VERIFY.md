@@ -135,6 +135,12 @@ Email List. Only Welcome #2 depends on T0's time of day (checked for 13:00 and 2
 | wt2 | Started Checkout 40, Placed Order 70 | Checkout #1 **sent** at 160 (after the order: the flow has no exit); split takes the NO path; "Thanks for your order" **skipped, Smart Sending** at 160 |
 | wt3 | Viewed Product 45, Placed Order 65 | Browse #1 **skipped, flow filter** at 105; list update **skipped, flow filter** (not added to WT Browsers) |
 
+Added at T+4 min of the live run, before any of these outcomes was due: the same simulation also
+predicts that **wt1 is added to WT Browsers at 65** (only the Browse email is skipped by Smart
+Sending; the list update after it runs). The live run used **WT Checkout (A/B)** in place of WT
+Checkout (same steps, Checkout #1 as an A/B test). T0 was 16:01:26 PST on 2026-12-24, so Welcome
+#2 is predicted **sent** at 10:00 on 2026-12-25.
+
 ## Results
 
 | Check | Result | Date | Notes |
@@ -146,10 +152,12 @@ Email List. Only Welcome #2 depends on T0's time of day (checked for 13:00 and 2
 | `trigger_time` format | Pass | 2026-12-24 | `"09:00:00"` with `timezone: "profile"` (echoed as sent), plus `trigger_days` with all seven days. The `target-date` action stores `target_time: "09:00:00"`, `timezone`, and `target_days`. |
 | `on_execution` meaning | Open | 2026-12-24 | Sent `true`, read back `true`: that only shows the value round-trips. Whether `true` means "add" needs the flow builder's label or the live run (the simulator predicts wt1 is added to WT Browsers). |
 | Re-entry on a list-triggered flow | Open | 2026-12-24 | WT Welcome was created with `reentry_criteria: {unit: alltime, duration: 1}` (the SDK model keeps it), but `GET /api/flows/{id}` returns no `reentry_criteria` for it. The simulator treats missing criteria as "re-entry allowed" (SEMANTICS.md), which matters only if a profile re-joins Email List. Not exercised by this test. |
-| Smart Sending windows | | | |
+| A/B test storage | Pass (API-created) | 2026-12-24 | Not built in the UI: the API cannot change an action's type (*"You cannot change the type of an action"*) and the insert endpoint refuses A/B tests, so a copy of WT Checkout, **WT Checkout (A/B)**, was created with Checkout #1 as an `ab-test` and used for the live test (the original stays draft). Create requires at least 2 `variations` (the control is listed among them as well). Read back: `main_action` holds the control as a separate email with its own id; `current_experiment.variations` holds both variants, `allocations` is 50/50 keyed by action id, the experiment `name` sent was dropped (`null`), and `experiment_status` stayed `draft` after the action was set live (the UI's "Publish Test" starts it). What the UI stores was not checked. The simulator's model (run `main_action`) is exact for this shape. |
+| Profile added with `POST /api/lists/{id}/relationships/profiles` enters a list-triggered flow | Pass | 2026-12-24 | wt1 (a new, never-subscribed profile) was sent Welcome #1 16 s after the add. The help center lists "manually adding profiles to a list" among paths that do not trigger a flow; the API add did. A never-subscribed profile received a flow email, as SEMANTICS.md assumes. Office 365 link scanning produced an Opened and a Clicked Email within a minute (Klaviyo marks the click `"Bot Click": true`). |
+| Smart Sending windows | Not readable | 2026-12-24 | The API exposes only each message's `smart_sending_enabled`, not the account window. The live test assumes the 16 h default. |
 | Maya sequence matches trace | | | |
 | Checkout reminder suppressed as predicted | | | |
 | Flow filter re-checked per step | | | |
-| API-created flow status | | | |
+| API-created flow status | `draft` | 2026-12-24 | Every flow created through `POST /api/flows` came back with flow status `draft`. `PATCH /api/flows/{id}` with `status: live` and `PATCH /api/flow-actions/{id}` with `data.status: live` both worked. |
 | Draft copy created and correct | | | |
 | Patch applied | | | |
