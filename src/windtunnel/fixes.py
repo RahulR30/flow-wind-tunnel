@@ -67,10 +67,20 @@ def _messages_of(action: dict[str, Any]) -> list[dict[str, Any]]:
     return [h.setdefault("message", {}) for h in holders]
 
 
+def _without_nulls(value: Any) -> Any:
+    """Drop null-valued keys: Klaviyo echoes conditions back with e.g. ``metric_filters: null``."""
+    if isinstance(value, Mapping):
+        return {k: _without_nulls(v) for k, v in value.items() if v is not None}
+    if isinstance(value, list):
+        return [_without_nulls(v) for v in value]
+    return value
+
+
 def _condition_present(message: Mapping[str, Any], condition: Mapping[str, Any]) -> bool:
     filters = message.get("additional_filters") or {}
+    wanted = _without_nulls(condition)
     return any(
-        c == condition
+        _without_nulls(c) == wanted
         for group in filters.get("condition_groups") or []
         for c in group.get("conditions") or []
     )

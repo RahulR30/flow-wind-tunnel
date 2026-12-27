@@ -188,6 +188,13 @@ class TestFixes:
         again, applied2 = apply_fixes(fixed, [op])
         assert applied2 == [] and again.model_dump() == fixed.model_dump()
 
+    def test_condition_echoed_with_nulls_is_not_added_again(self) -> None:
+        echoed = {**zero_since_start(M["order"]), "metric_filters": None}
+        snap = snapshot(metric_flow("A", "cart", [email("1", filters=flt([echoed]))]))
+        op = AddMessageCondition("A", "1", zero_since_start(M["order"]), "r")
+        _, applied = apply_fixes(snap, [op])
+        assert applied == []
+
     def test_set_field(self) -> None:
         snap = snapshot(metric_flow("A", "cart", [email("1", transactional=True)]))
         fixed, applied = apply_fixes(snap, [SetMessageField("A", "1", "transactional", False, "r")])
