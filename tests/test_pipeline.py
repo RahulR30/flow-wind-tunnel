@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import copy
+from typing import Any
 
 import pytest
-from conftest import START, M, at, email, metric_flow, snapshot, zero_since_start
+from conftest import START, M, at, delay, email, flt, metric_flow, snapshot, zero_since_start
 
-from windtunnel.analysis import Policy, _peak_in_window, analyze
+from windtunnel.analysis import Policy, _peak_in_window, analyze, converted_only_actions
 from windtunnel.engine import Scenario, SimConfig, TrackEvent, simulate
 from windtunnel.fixes import AddMessageCondition, SetMessageField, apply_fixes, to_create_definition
+from windtunnel.model import parse_flow
 from windtunnel.plan import audit, build_scenarios, compare, plan_fixes
 from windtunnel.snapshot import AccountSnapshot
 from windtunnel.state import ProfileState
@@ -109,6 +111,72 @@ def test_post_conversion_detection() -> None:
     assert len(m.post_conversion) == 1
 
 
+def _buyer_split_flow(split_filter: dict[str, Any], *, buyers_on: str = "n") -> AccountSnapshot:
+    """checkout: wait 2 h, reminder 1, split; YES -> reminder 2, NO -> thank-you (3)."""
+    links = {"next_if_true": "2", "next_if_false": "3"}
+    if buyers_on == "y":
+        links = {"next_if_true": "3", "next_if_false": "2"}
+    split = {
+        "id": "s",
+        "type": "conditional-split",
+        "links": links,
+        "data": {"profile_filter": split_filter},
+    }
+    return snapshot(
+        metric_flow(
+            "K",
+            "checkout",
+            [delay("d", "1", 2), email("1", "s"), split, email("2"), email("3", name="Thanks")],
+        )
+    )
+
+
+def _some_since_start(metric_id: str) -> dict[str, Any]:
+    c = zero_since_start(metric_id)
+    c["measurement_filter"] = {"type": "numeric", "operator": "greater-than", "value": 0}
+    return c
+
+
+class TestBuyerBranch:
+    """Messages only reachable once the customer has converted are not reminders sent late."""
+
+    def test_no_side_of_zero_orders_split(self) -> None:
+        snap = _buyer_split_flow(flt([zero_since_start(M["order"])]))
+        flow = parse_flow(snap.flows[0])
+        assert converted_only_actions(flow, M["order"]) == {"3"}
+
+    def test_yes_side_of_ordered_split(self) -> None:
+        snap = _buyer_split_flow(flt([_some_since_start(M["order"])]), buyers_on="y")
+        flow = parse_flow(snap.flows[0])
+        assert converted_only_actions(flow, M["order"]) == {"3"}
+
+    def test_and_group_no_side_is_not_only_buyers(self) -> None:
+        other = {
+            "type": "profile-property",
+            "property": "properties['vip']",
+            "filter": {"type": "boolean", "operator": "equals", "value": True},
+        }
+        snap = _buyer_split_flow(flt([zero_since_start(M["order"])], [other]))
+        flow = parse_flow(snap.flows[0])
+        assert converted_only_actions(flow, M["order"]) == frozenset()
+
+    def test_thank_you_is_neither_counted_nor_given_an_exit(self) -> None:
+        snap = _buyer_split_flow(flt([zero_since_start(M["order"])]))
+        p = ProfileState(id="p", email="p@example.com", email_consent="subscribed")
+        scenario = Scenario(
+            [p], [TrackEvent(at(0, 9), "p", M["checkout"]), TrackEvent(at(0, 10), "p", M["order"])]
+        )
+        cfg = SimConfig(start=START, days=2, smart_sending_hours={"email": 0})
+        result = audit(snap, scenario, cfg, Policy())
+        sent = [t.detail for t in result.result.trace_for("p") if t.kind == "send"]
+        assert sent == ["email: Email 1", "email: Thanks"]
+        # Reminder 1 went out after the order; the thank-you is meant for buyers.
+        assert [pc.delivery.action_id for pc in result.metrics.post_conversion] == ["1"]
+        wt004 = next(f for f in result.findings if f.rule == "WT004")
+        assert set(wt004.action_ids) == {"1", "2"}
+        assert {fx.action_id for fx in wt004.fixes} == {"1", "2"}
+
+
 class TestFixes:
     def test_apply_is_pure_and_idempotent(self) -> None:
         snap = snapshot(metric_flow("A", "cart", [email("1")]))
@@ -151,6 +219,90 @@ class TestFixes:
             assert statuses and set(statuses) == {"draft"}, flow.name
         live = to_create_definition(demo_snapshot.flows[0].definition, force_draft=False)
         assert "live" in {a["data"].get("status") for a in live["actions"]}
+
+
+def ab_test_action(status: str = "live") -> dict[str, Any]:
+    """An A/B test as GET /api/flows returns it (shape from a live account, docs/VERIFY.md)."""
+
+    def send(aid: str, msg_id: str, name: str) -> dict[str, Any]:
+        return {
+            "id": aid,
+            "type": "send-email",
+            "links": {"next": None},
+            "data": {
+                "status": status,
+                "message": {"id": msg_id, "name": name, "smart_sending_enabled": True},
+            },
+        }
+
+    return {
+        "id": "ab",
+        "type": "ab-test",
+        "links": {"next": None},
+        "data": {
+            "status": status,
+            "experiment_status": "draft",
+            "main_action": send("10", "Mmain", "Checkout #1"),
+            "current_experiment": {
+                "id": "01EXPERIMENT",
+                "name": None,
+                "variations": [send("11", "Ma", "A"), send("12", "Mb", "B")],
+                "allocations": {"11": 0.5, "12": 0.5},
+                "started": None,
+                "winner_metric": "unique-opens",
+            },
+            "concluded_experiment_id": None,
+            "winning_variation_id": None,
+        },
+    }
+
+
+class TestAbTestFixesAndCopies:
+    def test_fix_reaches_every_variation(self) -> None:
+        snap = snapshot(metric_flow("A", "checkout", [ab_test_action()]))
+        fixed, applied = apply_fixes(
+            snap,
+            [
+                SetMessageField("A", "ab", "smart_sending_enabled", False, "r"),
+                AddMessageCondition("A", "ab", zero_since_start(M["order"]), "r"),
+            ],
+        )
+        assert len(applied) == 2
+        data = fixed.flows[0].definition["actions"][0]["data"]
+        holders = [data["main_action"]] + data["current_experiment"]["variations"]
+        for h in holders:
+            msg = h["data"]["message"]
+            assert msg["smart_sending_enabled"] is False
+            groups = msg["additional_filters"]["condition_groups"]
+            assert groups == [{"conditions": [zero_since_start(M["order"])]}]
+
+    def test_copy_of_a_live_ab_test_cannot_send(self) -> None:
+        source: dict[str, Any] = {"actions": [ab_test_action("live")], "entry_action_id": "ab"}
+        out = to_create_definition(source)
+        data = out["actions"][0]["data"]
+        statuses: list[str] = []
+
+        def walk(o: Any) -> None:
+            if isinstance(o, dict):
+                if "status" in o:
+                    statuses.append(o["status"])
+                for v in o.values():
+                    walk(v)
+            elif isinstance(o, list):
+                for v in o:
+                    walk(v)
+
+        walk(out)
+        assert statuses and set(statuses) == {"draft"}
+        inner = [data["main_action"], *data["current_experiment"]["variations"]]
+        assert all("id" not in a and a["temporary_id"].startswith("wt-") for a in inner)
+        assert all("id" not in a["data"]["message"] for a in inner)
+        variation_ids = {v["temporary_id"] for v in data["current_experiment"]["variations"]}
+        assert set(data["current_experiment"]["allocations"]) == variation_ids
+        for gone in ("experiment_status", "concluded_experiment_id", "winning_variation_id"):
+            assert gone not in data
+        assert "id" not in data["current_experiment"]
+        assert source["actions"][0]["data"]["main_action"]["id"] == "10"  # input untouched
 
 
 def test_signup_list_falls_back_to_welcome_trigger(demo_snapshot: AccountSnapshot) -> None:

@@ -392,13 +392,12 @@ def apply(
     if mode not in ("draft", "patch"):
         raise typer.BadParameter("--mode must be draft or patch")
     if not yes:
-        for fid, aid, _ in changed:
-            target = (
-                f"PATCH /api/flow-actions/{aid}"
-                if mode == "patch"
-                else f"POST /api/flows (copy of {fid}, every action draft)"
-            )
-            console.print(f"  would call {target}")
+        if mode == "patch":
+            for _fid, aid, _ in changed:
+                console.print(f"  would call PATCH /api/flow-actions/{aid}")
+        else:
+            for fid in flows_touched:
+                console.print(f"  would call POST /api/flows (copy of {fid}, every action draft)")
         return
     done: list[str] = []
     with _klaviyo_errors(done), KlaviyoClient() as client:

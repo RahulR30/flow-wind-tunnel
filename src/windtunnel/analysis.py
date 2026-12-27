@@ -3,11 +3,98 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+from collections.abc import Mapping
 from dataclasses import dataclass, field
+from typing import Any
 
 from windtunnel.engine import SimulationResult
 from windtunnel.model import Flow
 from windtunnel.state import Delivery
+
+
+def _is_count_since_start(c: Mapping[str, Any], metric_id: str) -> bool:
+    return (
+        c.get("type") == "profile-metric"
+        and str(c.get("metric_id")) == metric_id
+        and c.get("measurement") == "count"
+        and (c.get("timeframe_filter") or {}).get("operator") == "flow-start"
+    )
+
+
+def _single_conditions(flt: Mapping[str, Any] | None) -> list[Mapping[str, Any]]:
+    """Conditions that stand alone in their group (groups are ANDed, conditions ORed)."""
+    out: list[Mapping[str, Any]] = []
+    for group in (flt or {}).get("condition_groups") or []:
+        conditions = group.get("conditions") or []
+        if len(conditions) == 1 and isinstance(conditions[0], Mapping):
+            out.append(conditions[0])
+    return out
+
+
+def requires_zero_since_start(flt: Mapping[str, Any] | None, metric_id: str) -> bool:
+    """True if ``flt`` requires '<metric> zero times since starting this flow' on its own."""
+    for c in _single_conditions(flt):
+        mf = c.get("measurement_filter") or {}
+        if (
+            _is_count_since_start(c, metric_id)
+            and mf.get("operator") in ("equals", "less-than-or-equal")
+            and mf.get("value") == 0
+        ):
+            return True
+    return False
+
+
+def requires_some_since_start(flt: Mapping[str, Any] | None, metric_id: str) -> bool:
+    """True if ``flt`` requires '<metric> at least once since starting this flow' on its own."""
+    for c in _single_conditions(flt):
+        mf = c.get("measurement_filter") or {}
+        op, value = mf.get("operator"), mf.get("value")
+        if _is_count_since_start(c, metric_id) and (
+            (op == "greater-than" and value == 0) or (op == "greater-than-or-equal" and value == 1)
+        ):
+            return True
+    return False
+
+
+def converted_only_actions(flow: Flow, metric_id: str) -> frozenset[str]:
+    """Actions reached only through a split side that means '<metric> since flow start'.
+
+    The NO side of 'Placed Order zero times since starting this flow' (a split with that
+    one condition) is where buyers go, e.g. a thank-you email: messages there are meant for
+    people who converted, so they are not reminders sent too late.
+    """
+    blocked: set[tuple[str, str]] = set()
+    for action in flow.iter_actions():
+        if action.type == "conditional-split":
+            flt = action.data.get("profile_filter")
+            flt = flt if isinstance(flt, Mapping) else None
+            groups = (flt or {}).get("condition_groups") or []
+            if (
+                action.next_if_false
+                and len(groups) == 1
+                and requires_zero_since_start(flt, metric_id)
+            ):
+                blocked.add((action.id, action.next_if_false))
+            if action.next_if_true and requires_some_since_start(flt, metric_id):
+                blocked.add((action.id, action.next_if_true))
+        for branch in action.branches:
+            if (
+                branch.next
+                and not branch.is_else
+                and requires_some_since_start(branch.filter, metric_id)
+            ):
+                blocked.add((action.id, branch.next))
+    if not blocked:
+        return frozenset()
+    seen: set[str] = set()
+    stack = [flow.entry_action_id] if flow.entry_action_id else []
+    while stack:
+        current = stack.pop()
+        if current in seen or current not in flow.actions:
+            continue
+        seen.add(current)
+        stack.extend(s for s in flow.actions[current].successors() if (current, s) not in blocked)
+    return frozenset(flow.reachable_action_ids() - seen)
 
 
 @dataclass(frozen=True, slots=True)
@@ -166,6 +253,7 @@ def analyze(result: SimulationResult, policy: Policy | None = None) -> Metrics:
 
     # Messages from behavioural flows delivered after the profile already converted.
     post_conversion: list[PostConversionSend] = []
+    for_buyers: dict[str, frozenset[str]] = {}
     if conversion_id is not None:
         send_runs = {
             (t.profile_id, t.time, t.flow_id, t.action_id): t.run_id
@@ -177,6 +265,10 @@ def analyze(result: SimulationResult, policy: Policy | None = None) -> Metrics:
                 continue
             flow = result.flows[d.source_id]
             if flow_intent_rank(flow, result, policy) is None:
+                continue
+            if flow.id not in for_buyers:
+                for_buyers[flow.id] = converted_only_actions(flow, conversion_id)
+            if d.action_id in for_buyers[flow.id]:
                 continue
             run_id = send_runs.get((d.profile_id, d.time, d.source_id, d.action_id))
             if run_id is None:

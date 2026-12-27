@@ -62,6 +62,14 @@ def test_fix_then_apply_dry_run(tmp_path: Path) -> None:
     )
     assert dry.exit_code == 0, dry.output
     assert "dry run" in dry.output and "PATCH /api/flow-actions/3002" in dry.output
+    copies = runner.invoke(
+        app,
+        ["apply", str(DEMO_SNAPSHOT), str(fixed), "--mode", "draft"],
+        env={"KLAVIYO_API_KEY": "unused", "COLUMNS": "200"},
+    )
+    assert copies.exit_code == 0, copies.output
+    lines = [ln for ln in copies.output.splitlines() if "would call POST /api/flows" in ln]
+    assert lines and len(lines) == len(set(lines))  # one copy per flow, not per action
 
 
 def test_trace_command() -> None:

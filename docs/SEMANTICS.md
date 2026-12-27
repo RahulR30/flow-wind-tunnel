@@ -61,7 +61,7 @@ evaluates to `UNKNOWN`, the feature is counted in `unknown_features`, and the re
 | `trigger-split` | Evaluates `trigger_filter` against the event that started the run. | Spec |
 | `multi-branch-split` | Branches are tried in order and the first whose filter matches is taken; an else-branch matches anything. If nothing matches, the run ends. | Spec (fields); Assumption (first match wins; ending when nothing matches) |
 | `send-email` / `send-sms` / `send-push-notification` / `send-whatsapp` | Sends if, in order: the action's status is `live`; the profile can receive marketing on that channel (unless transactional); `additional_filters` pass; Smart Sending does not block. Otherwise the skip and its reason are recorded. | Spec (fields, status default `draft`); Assumption (order of checks) |
-| `ab-test` | Simulated as its main variant (`main_action`). Variant differences are ignored. | Assumption |
+| `ab-test` | Simulated as its main variant (`main_action`). Variant differences are ignored. Fixes are written to the main action and every variation; a draft copy gives each of them a temporary id and sets it to draft. | Assumption |
 | `update-profile` | Applies `profile_operations` (set/delete), then re-evaluates segments, which can start segment-triggered flows. | Spec (fields) |
 | `list-update` | `on_execution: true` adds to `list_id` (which can start list-triggered flows); `false` removes. | Spec (fields); **Assumption** (the spec says the flag picks add or remove, but not which value is which) |
 | `send-webhook`, `send-internal-alert` | Logged; no effect on the profile. | Design choice |

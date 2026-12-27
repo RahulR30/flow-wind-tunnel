@@ -223,7 +223,7 @@ the exact `PATCH` request that would make the change.
 | WT103 | error | Reminders sent after the customer had already bought | |
 | WT104 | info | Steps or branches no simulated shopper reached | |
 
-WT103 has no direct fix of its own; the WT004 fix removes it.
+WT103 has no direct fix of its own; the WT004 fix removes it. Messages that a flow only reaches after the customer bought (the NO side of a "Placed Order zero times since starting this flow" split, such as a thank-you email) are left out of both rules. Fixes to an A/B test are made to its main message and to every variation.
 
 ## Accuracy and limits
 

@@ -114,3 +114,18 @@ def test_verification_flows_match_schema(validator: Any) -> None:
             assert not errors, f"{name}: {errors[0].message} at {list(errors[0].path)}"
         statuses = [a["data"].get("status") for a in create["actions"] if "status" in a["data"]]
         assert statuses and set(statuses) == {"draft"}
+
+
+def test_ab_test_copy_matches_schema(validator: Any) -> None:
+    from test_pipeline import ab_test_action
+
+    from windtunnel.fixes import to_create_definition
+
+    definition = {
+        "triggers": [{"type": "metric", "id": "M2"}],
+        "profile_filter": None,
+        "actions": [ab_test_action("live")],
+        "entry_action_id": "ab",
+    }
+    errors = list(validator.iter_errors(to_create_definition(definition)))
+    assert not errors, f"{errors[0].message} at {list(errors[0].path)}"

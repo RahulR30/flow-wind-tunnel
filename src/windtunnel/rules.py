@@ -11,7 +11,13 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from windtunnel.analysis import Metrics, Policy, flow_intent_rank
+from windtunnel.analysis import (
+    Metrics,
+    Policy,
+    converted_only_actions,
+    flow_intent_rank,
+    requires_zero_since_start,
+)
 from windtunnel.engine import SimulationResult
 from windtunnel.fixes import AddMessageCondition, FixOp, SetMessageField, zero_since_flow_start
 from windtunnel.model import Flow
@@ -44,34 +50,14 @@ def finding_to_dict(f: Finding) -> dict[str, Any]:
     }
 
 
-def _has_zero_since_start(flt: Mapping[str, Any] | None, metric_id: str) -> bool:
-    """True if ``flt`` requires '<metric> zero times since starting this flow' on its own."""
-    for group in (flt or {}).get("condition_groups") or []:
-        conditions = group.get("conditions") or []
-        if len(conditions) != 1:
-            continue  # inside an OR group the exclusion is not guaranteed
-        c = conditions[0]
-        if (
-            c.get("type") == "profile-metric"
-            and str(c.get("metric_id")) == metric_id
-            and c.get("measurement") == "count"
-            and (c.get("measurement_filter") or {}).get("operator")
-            in ("equals", "less-than-or-equal")
-            and (c.get("measurement_filter") or {}).get("value") == 0
-            and (c.get("timeframe_filter") or {}).get("operator") == "flow-start"
-        ):
-            return True
-    return False
-
-
 def _message_actions(flow: Flow) -> list[str]:
     return [a.id for a in flow.iter_actions() if a.is_message and a.status != "disabled"]
 
 
 def _excludes(flow: Flow, action_id: str, metric_id: str) -> bool:
-    if _has_zero_since_start(flow.profile_filter, metric_id):
+    if requires_zero_since_start(flow.profile_filter, metric_id):
         return True
-    return _has_zero_since_start(
+    return requires_zero_since_start(
         flow.actions[action_id].message.get("additional_filters"), metric_id
     )
 
@@ -167,7 +153,10 @@ def static_findings(result: SimulationResult, policy: Policy) -> list[Finding]:
         # WT004 behavioural flow without a conversion exit
         if rank is not None and conversion_id is not None:
             missing = [
-                aid for aid in _message_actions(flow) if not _excludes(flow, aid, conversion_id)
+                aid
+                for aid in _message_actions(flow)
+                if not _excludes(flow, aid, conversion_id)
+                and aid not in converted_only_actions(flow, conversion_id)
             ]
             if missing:
                 findings.append(

@@ -52,13 +52,19 @@ def zero_since_flow_start(metric_id: str) -> dict[str, Any]:
     }
 
 
-def _message_of(action: dict[str, Any]) -> dict[str, Any]:
+def _messages_of(action: dict[str, Any]) -> list[dict[str, Any]]:
+    """Every message an action can send: for an A/B test, the main action and each variation."""
     data = action.setdefault("data", {})
-    if action.get("type") == "ab-test":
-        main = data.setdefault("main_action", {})
-        data = main.setdefault("data", {})
-    message: dict[str, Any] = data.setdefault("message", {})
-    return message
+    if action.get("type") != "ab-test":
+        return [data.setdefault("message", {})]
+    main = data.setdefault("main_action", {})
+    holders = [main.setdefault("data", {})]
+    experiment = data.get("current_experiment")
+    if isinstance(experiment, dict):
+        for variation in experiment.get("variations") or []:
+            if isinstance(variation, dict):
+                holders.append(variation.setdefault("data", {}))
+    return [h.setdefault("message", {}) for h in holders]
 
 
 def _condition_present(message: Mapping[str, Any], condition: Mapping[str, Any]) -> bool:
@@ -71,20 +77,25 @@ def _condition_present(message: Mapping[str, Any], condition: Mapping[str, Any])
 
 
 def apply_op_to_action(action: dict[str, Any], op: FixOp) -> bool:
-    """Mutate one raw action definition in place. Returns True if anything changed."""
-    message = _message_of(action)
-    if isinstance(op, AddMessageCondition):
-        if _condition_present(message, op.condition):
-            return False
-        filters = message.get("additional_filters") or {"condition_groups": []}
-        filters = copy.deepcopy(dict(filters))
-        filters.setdefault("condition_groups", []).append({"conditions": [dict(op.condition)]})
-        message["additional_filters"] = filters
-        return True
-    if message.get(op.field) == op.value:
-        return False
-    message[op.field] = op.value
-    return True
+    """Mutate one raw action definition in place. Returns True if anything changed.
+
+    An A/B test gets the change on its main action and on every variation, so the fix holds
+    whichever version Klaviyo sends.
+    """
+    changed = False
+    for message in _messages_of(action):
+        if isinstance(op, AddMessageCondition):
+            if _condition_present(message, op.condition):
+                continue
+            filters = message.get("additional_filters") or {"condition_groups": []}
+            filters = copy.deepcopy(dict(filters))
+            filters.setdefault("condition_groups", []).append({"conditions": [dict(op.condition)]})
+            message["additional_filters"] = filters
+            changed = True
+        elif message.get(op.field) != op.value:
+            message[op.field] = op.value
+            changed = True
+    return changed
 
 
 @dataclass(frozen=True, slots=True)
@@ -158,6 +169,38 @@ def replace_actions(snapshot: AccountSnapshot, changes: Iterable[ActionChange]) 
     return snapshot.model_copy(update={"flows": new_flows})
 
 
+def _ab_test_for_create(data: dict[str, Any]) -> list[Any]:
+    """Prepare an A/B test's inner actions for ``POST /api/flows``; return their data dicts.
+
+    The main action and each variation are actions of their own: they get temporary ids
+    (and ``allocations`` is re-keyed to match), and they are forced to draft like any other
+    action. Fields the API marks "not allowed on create", and those that point at the source
+    flow's experiment, are dropped.
+    """
+    for key in ("experiment_status", "concluded_experiment_id", "winning_variation_id"):
+        data.pop(key, None)
+    inner: list[dict[str, Any]] = []
+    main = data.get("main_action")
+    if isinstance(main, dict):
+        inner.append(main)
+    experiment = data.get("current_experiment")
+    renamed: dict[str, str] = {}
+    if isinstance(experiment, dict):
+        experiment.pop("id", None)
+        experiment.pop("started", None)
+        inner += [v for v in experiment.get("variations") or [] if isinstance(v, dict)]
+    for sub in inner:
+        old = sub.pop("id", None)
+        if old is not None:
+            renamed[str(old)] = f"wt-{old}"
+            sub["temporary_id"] = renamed[str(old)]
+    if isinstance(experiment, dict) and isinstance(experiment.get("allocations"), dict):
+        experiment["allocations"] = {
+            renamed.get(str(k), k): v for k, v in experiment["allocations"].items()
+        }
+    return [sub.get("data") for sub in inner]
+
+
 def to_create_definition(
     definition: Mapping[str, Any], *, force_draft: bool = True
 ) -> dict[str, Any]:
@@ -188,9 +231,10 @@ def to_create_definition(
                     links[key] = remap(links[key])
         data = action.get("data")
         if isinstance(data, dict):
-            main = data.get("main_action")
-            inner = main.get("data") if isinstance(main, dict) else None
-            for holder in (data, inner):
+            holders: list[Any] = [data]
+            if action.get("type") == "ab-test":
+                holders += _ab_test_for_create(data)
+            for holder in holders:
                 if not isinstance(holder, dict):
                     continue
                 message = holder.get("message")
