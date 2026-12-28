@@ -30,7 +30,7 @@ from windtunnel.checks import DELAY_UNIT_SECONDS, WEEKDAYS, parse_clock
 from windtunnel.conditions import EvalContext, Tri, eval_filter
 from windtunnel.model import Action, Flow, parse_flow
 from windtunnel.snapshot import AccountSnapshot
-from windtunnel.state import Delivery, EmailConsent, Event, ProfileState, SmsConsent
+from windtunnel.state import Delivery, EmailConsent, Event, ProfileState, SmsConsent, property_name
 
 UnknownPolicy = Literal["pass", "fail"]
 
@@ -489,10 +489,7 @@ class Simulator:
             if not trig or trig.kind != "date" or not trig.date_property:
                 continue
             key = trig.date_property
-            bare = (
-                key[len("properties[") : -1].strip("'\"") if key.startswith("properties[") else key
-            )
-            if changed_key is not None and changed_key not in (key, bare):
+            if changed_key is not None and property_name(changed_key) != property_name(key):
                 continue
             version = self._date_versions.get((flow.id, profile.id), 0) + 1
             self._date_versions[(flow.id, profile.id)] = version
@@ -526,7 +523,9 @@ class Simulator:
             return True
         unit, duration = flow.reentry_unit, flow.reentry_duration
         if unit is None or duration is None:
-            return True  # assumption: unspecified re-entry allows re-entry (SEMANTICS.md)
+            # Klaviyo's defaults: list and segment flows "No re-entry", metric and date flows
+            # "Allow re-entry" (help center, "How to create a segment- or list-triggered flow").
+            return flow.trigger is None or flow.trigger.kind not in ("list", "segment")
         if unit == "alltime":
             return duration == 0
         span = {"hour": 3600, "day": 86400, "week": 7 * 86400}.get(unit)
@@ -915,16 +914,15 @@ class Simulator:
                 key = op.get("property_key")
                 if not key:
                     continue
-                if op.get("operator") == "delete":
-                    profile.properties.pop(str(key), None)
-                else:
-                    profile.properties[str(key)] = op.get("property_value")
+                value = None if op.get("operator") == "delete" else op.get("property_value")
+                profile.set_property(str(key), value)
+                self._schedule_date_triggers(profile, now, changed_key=str(key))
                 self._log(
                     TraceEntry(
                         now,
                         profile.id,
                         "update-profile",
-                        f"{key}={op.get('property_value')!r}",
+                        f"{property_name(str(key))}={value!r}",
                         flow.id,
                         action.id,
                         run.id,

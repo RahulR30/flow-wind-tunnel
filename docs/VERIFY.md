@@ -162,6 +162,68 @@ the start; wt2 is an existing unsuppressed profile doing the same thing; wt1 is 
 wt1 has been through WT Browse before, so its result also depends on the flow allowing re-entry
 (the API returns no `reentry_criteria`, which the simulator reads as "allowed").
 
+### Rule tests (recorded 2026-12-28, before anything was set live)
+
+The live runs above checked whole journeys. These check single rules, most of them modelling
+choices no live run has tested. `scripts/build_rule_tests.py` created 18 flows in the test account
+(**all draft**) and one empty list, "WTR Rule List". Each flow writes its outcome to a `wtr_...`
+profile property that the API can read, so no screenshots are needed. Only flow 03 contains an
+email, and it is predicted not to send.
+
+The plan, per test profile (wt1, wt2 and wt4 all do the same; wt3 is suppressed and left out), in
+minutes after T0. Events carry a `wt_case` property that starts only the flow meant for it, and no
+order value. "Cleared" means the runner sets the property to `cleared`, so a second run shows.
+
+| Minute | What the runner does |
+|---|---|
+| -5 | Set `wtr_gate` = open, `wtr_split_input` = yes, `wtr_branch_input` = both, `wtr_fresh` = old |
+| 0 | One event for each event-triggered flow; add to WTR Rule List |
+| 4 to 5 | Clear both list properties, then add to the list again (already a member); close `wtr_gate` |
+| 10 | Clear 13 and 14; second events for 15 and 17 |
+| 15 | Reopen `wtr_gate`; second event for 13. Flow 07 takes the profile off the list |
+| 20 | Clear 15; add to the list again (a real re-join); third event for 17 |
+| 30, 70 | Second and third events for 14 |
+
+Predictions are simulator output (`--predict`), identical for the flows as sent and as Klaviyo
+stored them. "Known" says what already supports the rule.
+
+| Flow | Rule | Predicted | If the rule is wrong | Known |
+|---|---|---|---|---|
+| 01 filter fails then passes | A step whose flow filter fails is skipped, the person stays, delays still run | a **ran**; b **never set**; c and d **ran** by 35 | b set: property updates are not filtered. Only d: the delay was skipped. Neither c nor d: removed from the flow | Help center (skip and stay); delays assumed |
+| 02 split while filter fails | Splits are not filtered | **yes** by 25 | Not set, or `no` | Assumed |
+| 03 message filter fails | A failed message filter skips the email only | **ran**, no email | Not set, or an email arrives | Help center |
+| 04, 05 both branches match | The first matching branch wins, in either order | **first** in both | `second` in one: some other priority | Help center |
+| 06 rejoin list, default | Joining twice does nothing; no re-entry by default | **in** at 3; **cleared** at 9 and 25 | `in` at 25: re-entry was allowed | Help center |
+| 07 rejoin list, allowed | Same, but a real re-join enters again | **in** at 3; **cleared** at 9; **in** at 25 | `in` at 9: adding a member again counts. `cleared` at 25: an API re-join does not count | Help center; "already a member" assumed |
+| 08 missing property, not equals | A missing property passes "is not x" | **yes** | `no` | Assumed |
+| 09 missing property, not contains | Same for "does not contain x" | **yes** | `no` | Assumed |
+| 10 missing property, is false | A missing property is not "false" | **no** | `yes` | Assumed |
+| 11 missing property, less than | A missing property is not "less than 5" | **no** | `yes` | Assumed |
+| 12 trigger event counts | "Since starting this flow" includes the event that started it | **yes** at 9 | `no` | Assumed |
+| 13 not in this flow | "Has not been in this flow" ignores the current run but blocks the next | **ran** at 9; **cleared** at 25 | Not set at 9: the run blocks itself. `ran` at 25: no block | Assumed |
+| 14 re-entry after 1 hour | Blocked at 30, allowed at 70 | **in** at 4; **cleared** at 35; **in** at 75 | `in` at 35, or `cleared` at 75 | Spec |
+| 15 two runs at once | A second run can start while the first is waiting | **ran** at 19; **cleared** at 23; **ran** at 30 | `cleared` at 30: one run at a time | Assumed |
+| 16 wait 0 days until 00:05 | A time already past today means tomorrow | **not set** at 60; **ran** the next day | Set at 60: the step continues at once | Assumed |
+| 17 random sample repeats | The same person always takes the same path | Exactly **one** of the two path properties set after 3 runs | Both set: re-drawn each time | Assumed |
+| 18 update seen by next step | A split right after an update sees the new value | **yes** | `no`: the update lags | Assumed, and doubtful (Klaviyo advises a delay between updates) |
+
+Reading the results:
+
+- Each flow is one rule, not 18 independent pieces of evidence for the whole simulator, and three
+  profiles doing the same thing guard against flukes, not against a misread rule.
+- 17 has a blind spot: if Klaviyo re-draws each time, one person still gets the same path three times
+  with probability 1/4, so all three do with probability 1/64.
+- 04, 05 and 03 confirm documented behaviour. 18 is the prediction most likely to be wrong.
+- 16 needs its flow to stay live until 00:05 the next day; the rest finish in about 75 minutes.
+- Not covered: segment triggers (the key cannot create segments), the order of the send checks (seen
+  only in the UI), campaigns, SMS, and daylight saving (March).
+
+Building these flows already found two simulator errors, fixed before the predictions were made:
+list and segment flows without re-entry criteria were treated as "re-entry allowed" (Klaviyo's
+default is no re-entry), and properties set by a flow in Klaviyo's `properties['name']` form were
+stored under the wrong name, so later steps did not see them. The stress test had missed both,
+because its checker shared the first mistake and its accounts used the wrong form for the second.
+
 ## Results
 
 | Check | Result | Date | Notes |
@@ -172,7 +234,7 @@ wt1 has been through WT Browse before, so its result also depends on the flow al
 | Definitions pulled | Pass, with fixes | 2026-12-24 | 4/4 flows created through the API (flow status `draft`), all with non-empty definitions. The first `--yes` run failed on Birthday: *"A flow with a date trigger must have exactly one target date action"*; the builder now adds one. The default `audit` simulates only `live` flows, so it said nothing about these drafts; simulating them as live with the previous engine reported WT007 (not exact) for 3 of 4 flows: `target-date` not modeled, `trigger_days` and `secondary_value` flagged although Klaviyo fills them with no-op values (all seven days; 0 on hour delays, null on day delays). All three fixed (SEMANTICS.md); the same check is now exact. Klaviyo also added `internal_metric_id` to the date trigger, and gave every email its own copy of the template. |
 | `trigger_time` format | Pass | 2026-12-24 | `"09:00:00"` with `timezone: "profile"` (echoed as sent), plus `trigger_days` with all seven days. The `target-date` action stores `target_time: "09:00:00"`, `timezone`, and `target_days`. |
 | `on_execution` meaning | Pass: `true` = add | 2026-12-24 | Sent `true`, read back `true`. In the live run Klaviyo logged an *Added to List* event for wt1 (WT Browsers, `Flow ID` ULDhkN, `Flow Action ID` 130088455) at 17:07:43 PST, 77 s after the predicted 17:06:26. wt1 is a member of WT Browsers. |
-| Re-entry on a list-triggered flow | Open | 2026-12-24 | WT Welcome was created with `reentry_criteria: {unit: alltime, duration: 1}` (the SDK model keeps it), but `GET /api/flows/{id}` returns no `reentry_criteria` for it. The simulator treats missing criteria as "re-entry allowed" (SEMANTICS.md), which matters only if a profile re-joins Email List. Not exercised by this test. |
+| Re-entry on a list-triggered flow | Open | 2026-12-24 | WT Welcome was created with `reentry_criteria: {unit: alltime, duration: 1}` (the SDK model keeps it), but `GET /api/flows/{id}` returns no `reentry_criteria` for it. The simulator treated missing criteria as "re-entry allowed", which matters only if a profile re-joins Email List. **Corrected 2026-12-28:** Klaviyo's help center gives "No re-entry" as the default for list and segment flows, and the simulator now follows it. Not yet exercised live (rule tests 06 and 07). |
 | A/B test storage | Pass (API-created) | 2026-12-24 | Not built in the UI: the API cannot change an action's type (*"You cannot change the type of an action"*) and the insert endpoint refuses A/B tests, so a copy of WT Checkout, **WT Checkout (A/B)**, was created with Checkout #1 as an `ab-test` and used for the live test (the original stays draft). Create requires at least 2 `variations` (the control is listed among them as well). Read back: `main_action` holds the control as a separate email with its own id; `current_experiment.variations` holds both variants, `allocations` is 50/50 keyed by action id, the experiment `name` sent was dropped (`null`), and `experiment_status` stayed `draft` after the action was set live (the UI's "Publish Test" starts it). What the UI stores was not checked. The simulator's model (run `main_action`) is exact for this shape. |
 | Profile added with `POST /api/lists/{id}/relationships/profiles` enters a list-triggered flow | Pass | 2026-12-24 | wt1 (a new, never-subscribed profile) was sent Welcome #1 16 s after the add. The help center lists "manually adding profiles to a list" among paths that do not trigger a flow; the API add did. A never-subscribed profile received a flow email, as SEMANTICS.md assumes. Office 365 link scanning produced an Opened and a Clicked Email within a minute (Klaviyo marks the click `"Bot Click": true`). |
 | Smart Sending windows | Not readable | 2026-12-24 | The API exposes only each message's `smart_sending_enabled`, not the account window. The live test assumes the 16 h default. The live run only bounds the email window: Welcome #2 was sent 17 h 59 min after Welcome #1, so the window is at most that; if wt1's Checkout #1 (2 h 29 min after Welcome #1) was skipped by Smart Sending, which the UI's Skipped tab would confirm, the window is longer than 2 h 29 min. Consistent with 16 h, not a measurement of it. Klaviyo's Skipped list has since confirmed Smart Sending for a checkout reminder at 6:32 PM, so the window is between about 2 h 29 min and 17 h 59 min. |

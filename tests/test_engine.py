@@ -264,6 +264,70 @@ class TestEntryAndFilters:
         r = run(snap, [TrackEvent(at(0, 9), "p", M["cart"]), TrackEvent(at(2, 9), "p", M["cart"])])
         assert len(r.deliveries) == 1
 
+    def test_update_profile_is_seen_by_the_next_step(self) -> None:
+        # Klaviyo's API only accepts custom properties written as properties['name'] here.
+        def update(aid: str, operator: str, nxt: str) -> dict[str, Any]:
+            op = {"operator": operator, "property_key": "properties['vip']"}
+            if operator == "update":
+                op |= {"property_type": "string", "property_value": "yes"}
+            data = {"status": "live", "profile_operations": [op]}
+            return {"id": aid, "type": "update-profile", "links": {"next": nxt}, "data": data}
+
+        condition = {
+            "type": "profile-property",
+            "property": "properties['vip']",
+            "filter": {"type": "string", "operator": "equals", "value": "yes"},
+        }
+        for operator, sent in (("update", "3"), ("delete", "4")):
+            split = {
+                "id": "2",
+                "type": "conditional-split",
+                "links": {"next_if_true": "3", "next_if_false": "4"},
+                "data": {"profile_filter": {"condition_groups": [{"conditions": [condition]}]}},
+            }
+            flow = metric_flow(
+                "F", "cart", [update("1", operator, "2"), split, email("3"), email("4")]
+            )
+            start = {"vip": "yes"} if operator == "delete" else {}
+            r = run(
+                snapshot(flow),
+                [TrackEvent(at(0, 9), "p", M["cart"])],
+                profiles=[person(properties=start)],
+            )
+            assert [d.action_id for d in r.deliveries] == [sent]
+
+    def test_missing_reentry_uses_klaviyos_default_for_the_trigger(self) -> None:
+        # Help center: list and segment flows default to "No re-entry", metric flows to "Allow".
+        for criteria, runs in ((None, 1), ({"unit": "alltime", "duration": 0}, 2)):
+            flow = metric_flow(
+                "F",
+                "cart",
+                [
+                    {
+                        "id": "1",
+                        "type": "list-update",
+                        "links": {"next": None},
+                        "data": {
+                            "name": "leave",
+                            "on_execution": False,
+                            "list_id": "L1",
+                            "status": "live",
+                        },
+                    }
+                ],
+                reentry=criteria,
+            )
+            flow.definition["triggers"] = [{"type": "list", "id": "L1"}]
+            r = run(
+                snapshot(flow), [AddToList(at(0, 9), "p", "L1"), AddToList(at(0, 12), "p", "L1")]
+            )
+            assert len(r.runs) == runs, criteria
+        metric = metric_flow("F", "cart", [email("1", smart=False)])
+        assert (
+            len(run(snapshot(metric), [TrackEvent(at(0, h), "p", M["cart"]) for h in (9, 12)]).runs)
+            == 2
+        )
+
     def test_reentry_window(self) -> None:
         snap = snapshot(
             metric_flow(

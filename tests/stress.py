@@ -288,7 +288,7 @@ class _FlowBuilder:
                     {
                         "operator": "create",
                         "property_type": "string",
-                        "property_key": "tier",
+                        "property_key": "properties['tier']",
                         "property_value": rng.choice(["gold", "silver"]),
                     }
                 ],
@@ -692,6 +692,8 @@ def _check_entry(
             blocked = "re-entry criteria" if again["duration"] else None
         elif now - last < again["duration"] * {"hour": 3600, "day": 86400}[again["unit"]]:
             blocked = "re-entry criteria"
+    elif last is not None and d["triggers"][0]["type"] in ("list", "segment"):
+        blocked = "re-entry criteria"  # Klaviyo's default for these: one entry ever
     if blocked is None and not me.passes(d["triggers"][0].get("trigger_filter"), now, run):
         blocked = "trigger filter"
     if blocked is None and not me.passes(d["profile_filter"], now, run):

@@ -11,6 +11,17 @@ EmailConsent = Literal["subscribed", "never_subscribed", "unsubscribed", "suppre
 SmsConsent = Literal["subscribed", "never_subscribed", "unsubscribed"]
 
 
+def property_name(path: str) -> str:
+    """``properties['Favorite Color']`` -> ``Favorite Color``; other names unchanged.
+
+    Klaviyo addresses custom properties this way in conditions and in update-profile steps
+    alike (its API refuses a bare name in either; live, 2026-12-28).
+    """
+    if path.startswith("properties[") and path.endswith("]"):
+        return path[len("properties[") : -1].strip("'\"")
+    return path
+
+
 @dataclass(frozen=True, slots=True)
 class Event:
     """A tracked event (Klaviyo: an event of a metric) on a profile."""
@@ -87,14 +98,23 @@ class ProfileState:
         return True
 
     # --- property access --------------------------------------------------------------
+    def set_property(self, path: str, value: Any) -> None:
+        """Set (or, with None, remove) a property addressed as in :meth:`get_property`."""
+        if path in ("first_name", "last_name"):
+            setattr(self, path, value)
+        elif value is None:
+            self.properties.pop(property_name(path), None)
+        else:
+            self.properties[property_name(path)] = value
+
     def get_property(self, path: str) -> Any:
         """Resolve a Klaviyo profile-property path.
 
         Built-in fields are addressed by name (``email``, ``first_name``); custom properties
         as ``properties['key']`` (per the ProfilePropertyCondition description in the spec).
         """
-        if path.startswith("properties[") and path.endswith("]"):
-            key = path[len("properties[") : -1].strip("'\"")
+        key = property_name(path)
+        if key != path:
             return self.properties.get(key)
         builtin = {
             "email": self.email,

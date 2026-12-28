@@ -194,6 +194,7 @@ def test_flow_that_re_adds_people_to_its_own_list_ends_and_is_reported() -> None
         "F", "cart", [email("1", "2"), update("2", "3", False), update("3", None, True)]
     )
     flow.definition["triggers"] = [{"type": "list", "id": "L1"}]
+    flow.definition["reentry_criteria"] = {"unit": "alltime", "duration": 0}
     r = run(snapshot(flow), [AddToList(at(0, 9), "p", "L1")])
     assert ("flow:F", "flow:keeps re-triggering itself") in r.unknown_features
     assert len(r.runs) == 50
