@@ -31,7 +31,7 @@ evaluates to `UNKNOWN`, the feature is counted in `unknown_features`, and the re
 | A flow has one trigger; extra triggers produce a parse warning and only the first is simulated. | Spec ("Only one trigger is supported") |
 | Only flows with status `live` run by default (`SimConfig.include_flow_statuses`). | Assumption |
 | Entry requires the re-entry criteria, the trigger filter (metric triggers, evaluated against the triggering event) and the profile filter. Failing any one means no entry. Metric trigger filters are checked only at entry; re-entry criteria only at entry. | [Help center](https://help.klaviyo.com/hc/en-us/articles/115002779051) (what is checked); Assumption (order) |
-| Re-entry: `{unit: alltime, duration: 1}` blocks re-entry and `{alltime, 0}` allows it; `{N, hour/day/week}` allows re-entry N units after the previous entry. Missing criteria allow re-entry. | Spec (enum); Assumption (meaning of missing) |
+| Re-entry: `{unit: alltime, duration: 1}` blocks re-entry and `{alltime, 0}` allows it; `{N, hour/day/week}` allows re-entry N units after the previous entry. Missing criteria allow re-entry. | Spec (enum); meaning of missing: one live case on a metric trigger, 2026-12-28 (VERIFY.md), otherwise Assumption |
 | List trigger: fires when a profile joins the list; joining a list it is already on does nothing. | Assumption |
 | Segment trigger: fires when a profile newly qualifies. Membership at the simulation start does not trigger. Time-based segments are re-evaluated every 6 h (`segment_refresh_hours`). | Assumption (Klaviyo's refresh timing is not published in the spec) |
 | Events loaded as *history* (before the start) never trigger flows; they only feed conditions. | Design choice |
@@ -42,7 +42,7 @@ evaluates to `UNKNOWN`, the feature is counted in `unknown_features`, and the re
 | Rule | Source |
 |---|---|
 | A filter's condition groups are combined with **AND**; the conditions inside a group with **OR**. | Spec |
-| The profile (flow) filter is checked again before each action. If it fails, **that action is skipped and the person moves on** to the next step, where it is checked again, so someone who qualifies later can still get a later message. Delays and splits are not gated. | [Help center](https://help.klaviyo.com/hc/en-us/articles/115002779051) ("If they fail it before an action, that action is skipped, but they can move to the next step"); Assumption (delays and splits not gated) |
+| The profile (flow) filter is checked again before each action. If it fails, **that action is skipped and the person moves on** to the next step, where it is checked again, so someone who qualifies later can still get a later message. Delays and splits are not gated. | [Help center](https://help.klaviyo.com/hc/en-us/articles/115002779051) ("If they fail it before an action, that action is skipped, but they can move to the next step"); Assumption (delays and splits not gated); re-check at an email step confirmed live 2026-12-28 (VERIFY.md) |
 | A message's `additional_filters` are checked when the message is reached; failing them skips that message but the run continues. | Spec (field); Assumption (continue) |
 | `profile-metric` with `timeframe_filter: flow-start` counts events since *this run* entered the flow. | Spec (`SinceFlowStartDateFilter`) |
 | `profile-not-in-flow` ignores the run being evaluated. | Assumption |
