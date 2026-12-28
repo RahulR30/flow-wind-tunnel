@@ -49,7 +49,7 @@ python_version = "3.12"
 strict = true
 plugins = ["pydantic.mypy"]
 packages = ["windtunnel"]
-mypy_path = "src"
+mypy_path = "src:scripts"
 
 [[tool.mypy.overrides]]
 module = ["mcp.*", "klaviyo_api.*", "openapi_client.*"]

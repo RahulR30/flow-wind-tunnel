@@ -489,10 +489,10 @@ def main() -> int:
     if args.predict:
         if args.snapshot:
             snapshot = AccountSnapshot.model_validate_json(Path(args.snapshot).read_text())
-            rule_list = next(x.id for x in snapshot.lists if x.name == LIST_NAME)
+            wtr_list = next(x.id for x in snapshot.lists if x.name == LIST_NAME)
         else:
-            snapshot, rule_list = offline_snapshot()
-        _print_predictions(snapshot, rule_list)
+            snapshot, wtr_list = offline_snapshot()
+        _print_predictions(snapshot, wtr_list)
         return 0
 
     from windtunnel.klaviyo import KlaviyoClient, KlaviyoError
