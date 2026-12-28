@@ -239,9 +239,14 @@ Read this before trusting a number.
 - **What the live test did not show.** One more profile outcome could not be used as planned,
   because Klaviyo's bot protection suppressed that profile; the email was not sent, as predicted,
   but for a different reason (the simulator now reports that reason). Two skip reasons were not
-  looked up. Daylight-saving changes, SMS and rejoining a list-triggered flow were not tested.
-  Four profiles support the rules; they say nothing about how often these problems occur in a
-  real store. [docs/VERIFY.md](docs/VERIFY.md) has every result.
+  looked up. Daylight-saving changes and SMS were not tested. Four profiles support the rules;
+  they say nothing about how often these problems occur in a real store.
+- **Single rules were tested too, and some were wrong.** 18 small flows each checked one rule, again
+  with predictions recorded first. 13 matched, 4 did not, and 1 is still pending. All 7 rules backed
+  by Klaviyo's documentation matched; 4 of the 10 finished assumptions were wrong: whether the
+  triggering event counts as "since starting this flow", missing true/false properties, the old
+  "has not been in this flow" filter, and random splits. All four are fixed, but the assumptions
+  that remain untested deserve the same doubt. [docs/VERIFY.md](docs/VERIFY.md) has every result.
 - [docs/SEMANTICS.md](docs/SEMANTICS.md) labels every simulation rule as *spec*, *help center*
   (with a link to the article) or *assumption*. Smart Sending (windows, per-channel countdowns,
   transactional exemptions) and per-step profile-filter checks follow Klaviyo's help-center
@@ -274,7 +279,7 @@ uv run ruff check . && uv run ruff format --check . && uv run mypy src tests
     with the simulator. Last full run: 3,000 accounts, no disagreements. The checker is tested too:
     bugs planted in the simulator must make it complain.
   - *Damaged accounts:* missing fields, wrong types, dangling links, loops. The audit must finish
-    and must not crash. Last full run: 10,416 damaged flows, no crashes or hangs.
+    and must not crash. Last full run: 10,395 damaged flows, no crashes or hangs.
   - *Scale:* a 5,000-step flow, one profile with 5,000 events, 100 flows at once, and 20,000
     shoppers. An audit of the demo account with 100,000 shoppers (the maximum) took about 3 minutes
     and 1.4 GB of memory.
@@ -284,7 +289,8 @@ uv run ruff check . && uv run ruff format --check . && uv run mypy src tests
     re-adds people to its own trigger list never finished; one malformed or looping flow crashed
     the whole audit; and some unreadable settings were ignored without a warning.
   - *What it cannot show:* that Klaviyo itself behaves this way. The simulator and the checker
-    share one reading of Klaviyo's rules; only [the live test](docs/VERIFY.md) checks that reading.
+    share one reading of Klaviyo's rules; only [the live tests](docs/VERIFY.md) check that reading, and
+    they found errors that this test had passed.
   - Run it with `uv run python tests/stress.py --accounts 3000` (about 5 minutes on 4 cores).
 - Golden tests on the demo account: planted issues are found, the fix plan converges, a
   second plan proposes nothing, and Maya's story holds.

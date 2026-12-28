@@ -513,7 +513,7 @@ class _Person:
             tf = c["timeframe_filter"]
             since = -(10**12)
             if tf["operator"] == "flow-start":
-                since = run.entered if run else now
+                since = (run.entered if run else now) + 1  # the event that started it is out
             elif tf["operator"] == "in-the-last":
                 since = now - tf["quantity"] * {"hour": 3600, "day": 86400}[tf["unit"]]
             above = [f["filter"]["value"] for f in c.get("metric_filters") or []]

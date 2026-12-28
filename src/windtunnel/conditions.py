@@ -61,6 +61,11 @@ class EvalContext:
     trigger_event: Event | None = None
     # Lists, and segments whose definition is readable. None = not checked.
     known_groups: frozenset[str] | None = None
+    # Segments and flows treat a missing profile property differently (SEMANTICS.md).
+    in_segment: bool = False
+    # Set only while a *flow filter* is evaluated: does the flow state its re-entry criteria?
+    flow_states_reentry: bool | None = None
+    sample_key: str = ""  # the step (and path) a random sample is drawn for
     unknown_features: set[str] = field(default_factory=set)
 
     def unknown(self, feature: str) -> Tri:
@@ -226,7 +231,9 @@ def timeframe_window(
     if op == "flow-start":
         if ctx.run_entered_at is None:
             return None
-        return (ctx.run_entered_at, ctx.now)
+        # The event that started the flow happened before the entry and does not count (live,
+        # VERIFY.md rule test 12). Times are whole seconds, so the entry second is left out.
+        return (ctx.run_entered_at + 1, ctx.now)
     if op == "in-the-last":
         span = _relative_seconds(tf)
         return None if span is None else (ctx.now - span, ctx.now)
@@ -374,7 +381,40 @@ def _eval_not_in_flow(cond: Mapping[str, Any], ctx: EvalContext) -> Tri:
     cutoff = ctx.run_entered_at if ctx.run_entered_at is not None else ctx.now + 1
     entries = ctx.profile.flow_entries.get(ctx.flow_id, [])
     prior = [t for t in entries if t < cutoff and (start is None or t >= start)]
-    return Tri.of(not prior)
+    if not prior:
+        return Tri.TRUE
+    if ctx.flow_states_reentry is None:
+        return Tri.FALSE  # a split or message filter, not the flow filter
+    if ctx.flow_states_reentry:
+        return Tri.TRUE  # Klaviyo: re-entry criteria are the "single source of truth" for entry
+    # Klaviyo replaced this flow filter with re-entry criteria. Live, a flow created with the
+    # filter alone let the same person in again (VERIFY.md rule test 13).
+    return ctx.unknown("profile-not-in-flow:flow filter without re-entry criteria")
+
+
+_TRUE_WORDS = frozenset({"1", "true", "t", "yes", "y"})
+_FALSE_WORDS = frozenset({"0", "false", "f", "no", "n", "none"})
+
+
+def _as_boolean(value: Any) -> Any:
+    """How Klaviyo reads a property in a true/false condition ("Understanding data types").
+
+    Values outside its lists are returned unchanged and match neither "is true" nor "is false".
+    """
+    word = str(value).lower()
+    if isinstance(value, float) and value in (0.0, 1.0):
+        return bool(value)
+    return True if word in _TRUE_WORDS else False if word in _FALSE_WORDS else value
+
+
+def _eval_profile_property(cond: Mapping[str, Any], ctx: EvalContext) -> Tri:
+    flt = cond.get("filter") or {}
+    value = ctx.profile.get_property(str(cond.get("property")))
+    if ctx.in_segment and value in (None, "") and flt.get("type") != "existence":
+        return Tri.FALSE  # segments leave out profiles without the property, even for "is not x"
+    if flt.get("type") == "boolean":
+        value = _as_boolean(value)
+    return eval_value_filter(flt, value, ctx)
 
 
 def _eval_not_sent(cond: Mapping[str, Any], ctx: EvalContext, channel: str) -> Tri:
@@ -404,9 +444,7 @@ def eval_condition(cond: Mapping[str, Any], ctx: EvalContext) -> Tri:
     if "steps" not in cond and any(k not in cond for k in _REQUIRED.get(str(ctype), ())):
         return ctx.unknown(f"condition:{ctype}:incomplete")
     if ctype == "profile-property":
-        return eval_value_filter(
-            cond.get("filter") or {}, p.get_property(str(cond.get("property"))), ctx
-        )
+        return _eval_profile_property(cond, ctx)
     if ctype == "profile-group-membership":
         return _eval_group_membership(cond, ctx)
     if ctype == "profile-marketing-consent":
@@ -427,7 +465,10 @@ def eval_condition(cond: Mapping[str, Any], ctx: EvalContext) -> Tri:
         pct = cond.get("percentage")
         if not isinstance(pct, int):
             return ctx.unknown("profile-sample:percentage")
-        return Tri.of(_deterministic_sample(p.id, f"{ctx.flow_id}:{pct}", pct))
+        # Drawn again for every run, step and path (live, VERIFY.md rule test 17), but repeatable,
+        # so that two versions of an account can be compared on the same draws.
+        salt = f"{ctx.flow_id}:{ctx.run_entered_at}:{ctx.sample_key}"
+        return Tri.of(_deterministic_sample(p.id, salt, pct))
     if ctype == "metric-property":
         if ctx.trigger_event is None:
             return ctx.unknown("metric-property:no-trigger-event")

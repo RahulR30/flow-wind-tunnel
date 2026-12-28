@@ -265,19 +265,6 @@
             {
               "conditions": [
                 {
-                  "type": "profile-not-in-flow",
-                  "timeframe_filter": {
-                    "type": "date",
-                    "operator": "in-the-last",
-                    "unit": "day",
-                    "quantity": 14
-                  }
-                }
-              ]
-            },
-            {
-              "conditions": [
-                {
                   "type": "profile-metric",
                   "metric_id": "PlOr2X",
                   "measurement": "count",
@@ -311,7 +298,10 @@
           ]
         },
         "entry_action_id": "2001",
-        "reentry_criteria": null,
+        "reentry_criteria": {
+          "duration": 14,
+          "unit": "day"
+        },
         "actions": [
           {
             "id": "2001",
@@ -366,19 +356,6 @@
             {
               "conditions": [
                 {
-                  "type": "profile-not-in-flow",
-                  "timeframe_filter": {
-                    "type": "date",
-                    "operator": "in-the-last",
-                    "unit": "day",
-                    "quantity": 7
-                  }
-                }
-              ]
-            },
-            {
-              "conditions": [
-                {
                   "type": "profile-metric",
                   "metric_id": "StCk9M",
                   "measurement": "count",
@@ -415,7 +392,10 @@
           ]
         },
         "entry_action_id": "3001",
-        "reentry_criteria": null,
+        "reentry_criteria": {
+          "duration": 7,
+          "unit": "day"
+        },
         "actions": [
           {
             "id": "3001",
@@ -465,25 +445,12 @@
             "trigger_filter": null
           }
         ],
-        "profile_filter": {
-          "condition_groups": [
-            {
-              "conditions": [
-                {
-                  "type": "profile-not-in-flow",
-                  "timeframe_filter": {
-                    "type": "date",
-                    "operator": "in-the-last",
-                    "unit": "day",
-                    "quantity": 7
-                  }
-                }
-              ]
-            }
-          ]
-        },
+        "profile_filter": null,
         "entry_action_id": "4001",
-        "reentry_criteria": null,
+        "reentry_criteria": {
+          "duration": 7,
+          "unit": "day"
+        },
         "actions": [
           {
             "id": "4001",

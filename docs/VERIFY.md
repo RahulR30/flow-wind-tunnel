@@ -164,6 +164,9 @@ wt1 has been through WT Browse before, so its result also depends on the flow al
 
 ### Rule tests (recorded 2026-12-28, before anything was set live)
 
+**Results are [below](#rule-test-results). This section is left as it was written before the run,
+including the four predictions that turned out wrong.**
+
 The live runs above checked whole journeys. These check single rules, most of them modelling
 choices no live run has tested. `scripts/build_rule_tests.py` created 18 flows in the test account
 (**all draft**) and one empty list, "WTR Rule List". Each flow writes its outcome to a `wtr_...`
@@ -224,6 +227,61 @@ default is no re-entry), and properties set by a flow in Klaviyo's `properties['
 stored under the wrong name, so later steps did not see them. The stress test had missed both,
 because its checker shared the first mistake and its accounts used the wrong form for the second.
 
+### Rule test results
+
+Run on 2026-12-28 with wt1, wt2 and wt4. T0 was 14:02:50 PST. The runner read every property about
+every 15 seconds. All three people gave the same result in every flow.
+
+**13 rules matched, 4 did not, 1 is pending** (flow 16, due just after 00:05 on 2026-12-29). Every
+rule with help center or spec support matched (7 of 7). Of the 11 that were assumptions, 6 matched
+and 4 were wrong.
+
+| Flow | Predicted | Klaviyo | |
+|---|---|---|---|
+| 01 filter fails then passes | a, c and d ran; b never set | Same | Match |
+| 02 split while filter fails | `yes` | `yes` | Match |
+| 03 message filter fails | next step ran, no email | Same; no Received Email event | Match (one of three at 6 min, not by 5) |
+| 04, 05 both branches match | `first` in both | `first` in both | Match (2 flows) |
+| 06 rejoin list, default | no second entry | No second entry | Match |
+| 07 rejoin list, allowed | re-adding a member: nothing; real re-join: enters | Same | Match |
+| 08, 09 missing, not equals / not contains | `yes` in both | `yes` in both | Match (2 flows) |
+| **10 missing, is false** | `no` | **`yes`** | **Wrong** |
+| 11 missing, less than | `no` | `no` | Match |
+| **12 trigger event counts** | `yes` | **`no`** | **Wrong** |
+| **13 not in this flow** | second run blocked | **Second run went through** | **Wrong** |
+| 14 re-entry after 1 hour | blocked at 30, allowed at 70 | Same | Match |
+| 15 two runs at once | both ran | Both ran | Match |
+| 16 wait 0 days until 00:05 | not set at 60 | Not set at 60 | Pending |
+| **17 random sample repeats** | always the same path | **Both paths, for all three people** | **Wrong** |
+| 18 update seen by next step | `yes` | `yes` | Match (one of three at 6 min, not by 5) |
+
+What the four misses were, and what changed in the simulator:
+
+- **12 matters most.** The simulator counted the event that started a flow as "since starting this
+  flow". Any order-triggered flow with Klaviyo's own recommended filter, "Placed Order zero times
+  since starting this flow" (winback, for example), would have been simulated as sending nothing.
+  The help center does say people "initially pass" such a filter; the rule should not have been an
+  assumption.
+- **10:** in a flow, a missing property counts as false. While checking this, the help center showed
+  that **segments** do the opposite and leave such people out of every condition except "is not
+  set". The simulator had used one rule for both; it now has two. The segment rule is not tested live.
+- **13:** Klaviyo replaced this filter with re-entry criteria. A flow created through the API with
+  the filter alone let the same people in again after 15 minutes. The simulator now follows the
+  re-entry criteria when a flow states them and otherwise marks the result as not exact. One other
+  explanation is not ruled out: this flow has no messages, so Klaviyo might count only people who
+  were due a message.
+- **17:** the sample is drawn again each time. Two paths of the same split now also draw
+  independently, as the help center describes.
+
+`tests/test_rule_tests.py` now holds what Klaviyo did, and the simulator must reproduce it. That
+agreement is a regression test, **not** new evidence: the simulator was changed to fit. The demo
+account's three "not in this flow" filters became the equivalent re-entry criteria; its numbers did
+not change.
+
+Limits: one run, three people doing the same thing, flows created through the API. Klaviyo took up
+to about 7 minutes to run a step that was due at once (usually 1 to 3), so 18 does not show what
+happens when two steps run within the same second.
+
 ## Results
 
 | Check | Result | Date | Notes |
@@ -234,7 +292,7 @@ because its checker shared the first mistake and its accounts used the wrong for
 | Definitions pulled | Pass, with fixes | 2026-12-24 | 4/4 flows created through the API (flow status `draft`), all with non-empty definitions. The first `--yes` run failed on Birthday: *"A flow with a date trigger must have exactly one target date action"*; the builder now adds one. The default `audit` simulates only `live` flows, so it said nothing about these drafts; simulating them as live with the previous engine reported WT007 (not exact) for 3 of 4 flows: `target-date` not modeled, `trigger_days` and `secondary_value` flagged although Klaviyo fills them with no-op values (all seven days; 0 on hour delays, null on day delays). All three fixed (SEMANTICS.md); the same check is now exact. Klaviyo also added `internal_metric_id` to the date trigger, and gave every email its own copy of the template. |
 | `trigger_time` format | Pass | 2026-12-24 | `"09:00:00"` with `timezone: "profile"` (echoed as sent), plus `trigger_days` with all seven days. The `target-date` action stores `target_time: "09:00:00"`, `timezone`, and `target_days`. |
 | `on_execution` meaning | Pass: `true` = add | 2026-12-24 | Sent `true`, read back `true`. In the live run Klaviyo logged an *Added to List* event for wt1 (WT Browsers, `Flow ID` ULDhkN, `Flow Action ID` 130088455) at 17:07:43 PST, 77 s after the predicted 17:06:26. wt1 is a member of WT Browsers. |
-| Re-entry on a list-triggered flow | Open | 2026-12-24 | WT Welcome was created with `reentry_criteria: {unit: alltime, duration: 1}` (the SDK model keeps it), but `GET /api/flows/{id}` returns no `reentry_criteria` for it. The simulator treated missing criteria as "re-entry allowed", which matters only if a profile re-joins Email List. **Corrected 2026-12-28:** Klaviyo's help center gives "No re-entry" as the default for list and segment flows, and the simulator now follows it. Not yet exercised live (rule tests 06 and 07). |
+| Re-entry on a list-triggered flow | Pass, after a fix | 2026-12-24 | WT Welcome was created with `reentry_criteria: {unit: alltime, duration: 1}` (the SDK model keeps it), but `GET /api/flows/{id}` returns no `reentry_criteria` for it. The simulator treated missing criteria as "re-entry allowed", which matters only if a profile re-joins Email List. **Corrected 2026-12-28:** Klaviyo's help center gives "No re-entry" as the default for list and segment flows, and the simulator now follows it. **Confirmed live 2026-12-28** (rule tests 06 and 07): no re-entry by default, and `{alltime, 0}` allows it. |
 | A/B test storage | Pass (API-created) | 2026-12-24 | Not built in the UI: the API cannot change an action's type (*"You cannot change the type of an action"*) and the insert endpoint refuses A/B tests, so a copy of WT Checkout, **WT Checkout (A/B)**, was created with Checkout #1 as an `ab-test` and used for the live test (the original stays draft). Create requires at least 2 `variations` (the control is listed among them as well). Read back: `main_action` holds the control as a separate email with its own id; `current_experiment.variations` holds both variants, `allocations` is 50/50 keyed by action id, the experiment `name` sent was dropped (`null`), and `experiment_status` stayed `draft` after the action was set live (the UI's "Publish Test" starts it). What the UI stores was not checked. The simulator's model (run `main_action`) is exact for this shape. |
 | Profile added with `POST /api/lists/{id}/relationships/profiles` enters a list-triggered flow | Pass | 2026-12-24 | wt1 (a new, never-subscribed profile) was sent Welcome #1 16 s after the add. The help center lists "manually adding profiles to a list" among paths that do not trigger a flow; the API add did. A never-subscribed profile received a flow email, as SEMANTICS.md assumes. Office 365 link scanning produced an Opened and a Clicked Email within a minute (Klaviyo marks the click `"Bot Click": true`). |
 | Smart Sending windows | Not readable | 2026-12-24 | The API exposes only each message's `smart_sending_enabled`, not the account window. The live test assumes the 16 h default. The live run only bounds the email window: Welcome #2 was sent 17 h 59 min after Welcome #1, so the window is at most that; if wt1's Checkout #1 (2 h 29 min after Welcome #1) was skipped by Smart Sending, which the UI's Skipped tab would confirm, the window is longer than 2 h 29 min. Consistent with 16 h, not a measurement of it. Klaviyo's Skipped list has since confirmed Smart Sending for a checkout reminder at 6:32 PM, so the window is between about 2 h 29 min and 17 h 59 min. |

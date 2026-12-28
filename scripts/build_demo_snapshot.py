@@ -47,18 +47,6 @@ def zero_since_flow_start(metric: str) -> dict[str, Any]:
     }
 
 
-def not_in_flow_days(days: int) -> dict[str, Any]:
-    return {
-        "type": "profile-not-in-flow",
-        "timeframe_filter": {
-            "type": "date",
-            "operator": "in-the-last",
-            "unit": "day",
-            "quantity": days,
-        },
-    }
-
-
 def delay(
     aid: str, nxt: str | None, value: int, unit: str = "hours", **extra: Any
 ) -> dict[str, Any]:
@@ -165,7 +153,6 @@ FLOWS = [
             # Issue: excludes later purchases but not later cart/checkout activity, so
             # high-intent shoppers still get the low-intent browse email.
             "profile_filter": flt(
-                group(not_in_flow_days(14)),
                 group(zero_since_flow_start("Placed Order")),
                 group(
                     {
@@ -179,7 +166,7 @@ FLOWS = [
                 ),
             ),
             "entry_action_id": "2001",
-            "reentry_criteria": None,
+            "reentry_criteria": {"duration": 14, "unit": "day"},
             "actions": [
                 delay("2001", "2002", 1, "hours"),
                 email(
@@ -197,12 +184,11 @@ FLOWS = [
         {
             "triggers": [{"type": "metric", "id": M["Added to Cart"], "trigger_filter": None}],
             "profile_filter": flt(
-                group(not_in_flow_days(7)),
                 group(zero_since_flow_start("Started Checkout")),
                 group(zero_since_flow_start("Placed Order")),
             ),
             "entry_action_id": "3001",
-            "reentry_criteria": None,
+            "reentry_criteria": {"duration": 7, "unit": "day"},
             "actions": [
                 delay("3001", "3002", 4, "hours"),
                 # Issue: marked transactional, which bypasses consent and Smart Sending.
@@ -224,9 +210,9 @@ FLOWS = [
             "triggers": [{"type": "metric", "id": M["Started Checkout"], "trigger_filter": None}],
             # Issue: no "Placed Order zero times since starting this flow" exit, so buyers
             # can still get the reminder after paying.
-            "profile_filter": flt(group(not_in_flow_days(7))),
+            "profile_filter": None,
             "entry_action_id": "4001",
-            "reentry_criteria": None,
+            "reentry_criteria": {"duration": 7, "unit": "day"},
             "actions": [
                 delay("4001", "4002", 2, "hours"),
                 email("4002", "4003", "Checkout #1 - Complete your order", "You're one step away"),

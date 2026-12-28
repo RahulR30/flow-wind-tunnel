@@ -194,6 +194,76 @@ class TestProfileConditions:
         assert eval_filter(flt, ctx(p, flow_id="F", run_entered_at=START + DAY)) is Tri.TRUE
         assert eval_filter(flt, ctx(p, flow_id="F", run_entered_at=START + 2 * DAY)) is Tri.FALSE
 
+    def test_not_in_flow_as_the_flow_filter_gives_way_to_reentry_criteria(self) -> None:
+        cond = {
+            "type": "profile-not-in-flow",
+            "timeframe_filter": {
+                "type": "date",
+                "operator": "in-the-last",
+                "unit": "day",
+                "quantity": 30,
+            },
+        }
+        flt = {"condition_groups": [{"conditions": [cond]}]}
+        again = ProfileState(id="p", flow_entries={"F": [START]})
+        now: dict[str, Any] = {"flow_id": "F", "run_entered_at": START + DAY}
+        stated = ctx(again, **now, flow_states_reentry=True)
+        missing = ctx(again, **now, flow_states_reentry=False)
+        first_time = ctx(ProfileState(id="p"), **now, flow_states_reentry=False)
+        assert eval_filter(flt, stated) is Tri.TRUE
+        assert eval_filter(flt, missing) is Tri.UNKNOWN
+        assert missing.unknown_features == {
+            "profile-not-in-flow:flow filter without re-entry criteria"
+        }
+        assert eval_filter(flt, first_time) is Tri.TRUE and not first_time.unknown_features
+
+    @pytest.mark.parametrize(
+        ("condition", "in_flow"),
+        [
+            (prop("x", "not-equals", "red"), Tri.TRUE),
+            (prop("x", "not-contains", "red"), Tri.TRUE),
+            (prop("x", "equals", False, "boolean"), Tri.TRUE),
+            (prop("x", "equals", True, "boolean"), Tri.FALSE),
+            (prop("x", "less-than", 5, "numeric"), Tri.FALSE),
+        ],
+    )
+    def test_missing_property_in_flows_and_segments(
+        self, condition: dict[str, Any], in_flow: Tri
+    ) -> None:
+        # Flows: live, VERIFY.md rule tests 08 to 11. Segments leave them out: help center.
+        flt = {"condition_groups": [{"conditions": [condition]}]}
+        assert eval_filter(flt, ctx()) is in_flow
+        assert eval_filter(flt, ctx(in_segment=True)) is Tri.FALSE
+
+    def test_segment_can_still_ask_for_missing_and_keeps_false_and_zero(self) -> None:
+        not_set = {**prop("x", "", None), "filter": {"type": "existence", "operator": "not-set"}}
+        groups = {"condition_groups": [{"conditions": [not_set]}]}
+        assert eval_filter(groups, ctx(in_segment=True)) is Tri.TRUE
+        for value in (False, 0):
+            p = ProfileState(id="p", properties={"x": value})
+            is_false = {
+                "condition_groups": [{"conditions": [prop("x", "equals", False, "boolean")]}]
+            }
+            assert eval_filter(is_false, ctx(p, in_segment=True)) is Tri.TRUE
+
+    @pytest.mark.parametrize(
+        ("value", "is_true", "is_false"),
+        [
+            (True, Tri.TRUE, Tri.FALSE),
+            ("Yes", Tri.TRUE, Tri.FALSE),
+            (1, Tri.TRUE, Tri.FALSE),
+            ("f", Tri.FALSE, Tri.TRUE),
+            (0, Tri.FALSE, Tri.TRUE),
+            ("maybe", Tri.FALSE, Tri.FALSE),
+            (2, Tri.FALSE, Tri.FALSE),
+        ],
+    )
+    def test_boolean_words(self, value: Any, is_true: Tri, is_false: Tri) -> None:
+        p = ProfileState(id="p", properties={"x": value})
+        for wanted, verdict in ((True, is_true), (False, is_false)):
+            flt = {"condition_groups": [{"conditions": [prop("x", "equals", wanted, "boolean")]}]}
+            assert eval_filter(flt, ctx(p)) is verdict
+
     def test_not_sent_email(self) -> None:
         p = ProfileState(id="p")
         p.deliveries.append(Delivery(START + 9 * DAY, "p", "email", "flow", "F", "1", "x"))
@@ -240,3 +310,18 @@ class TestProfileConditions:
         assert results == again
         share = sum(r is Tri.TRUE for r in results) / len(results)
         assert 0.4 < share < 0.6
+
+    def test_sample_is_drawn_again_for_each_run_and_path(self) -> None:
+        flt = {"condition_groups": [{"conditions": [{"type": "profile-sample", "percentage": 50}]}]}
+
+        def draws(**kw: Any) -> list[bool]:
+            people = (ProfileState(id=f"p{i}") for i in range(1000))
+            return [eval_filter(flt, ctx(p, flow_id="F", **kw)) is Tri.TRUE for p in people]
+
+        first = draws(run_entered_at=START, sample_key="s:a")
+        for other in (
+            draws(run_entered_at=START + 60, sample_key="s:a"),  # the next run
+            draws(run_entered_at=START, sample_key="s:b"),  # the next path of the same split
+        ):
+            both = sum(a and b for a, b in zip(first, other, strict=True))
+            assert 200 < both < 300  # independent: about a quarter pass both

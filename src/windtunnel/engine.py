@@ -376,7 +376,12 @@ class Simulator:
         return verdict is Tri.TRUE
 
     def _ctx(
-        self, profile: ProfileState, now: int, run: Run | None = None, flow_id: str | None = None
+        self,
+        profile: ProfileState,
+        now: int,
+        run: Run | None = None,
+        flow_id: str | None = None,
+        sample_key: str = "",
     ) -> EvalContext:
         return EvalContext(
             profile=profile,
@@ -385,7 +390,12 @@ class Simulator:
             run_entered_at=run.entered_at if run else None,
             trigger_event=run.trigger_event if run else None,
             known_groups=self._known_groups,
+            sample_key=sample_key,
         )
+
+    @staticmethod
+    def _states_reentry(flow: Flow) -> bool:
+        return flow.reentry_unit is not None and flow.reentry_duration is not None
 
     # -- stimuli ----------------------------------------------------------------------
     def _on_track(self, now: int, s: TrackEvent) -> None:
@@ -457,6 +467,7 @@ class Simulator:
             if definition is None:
                 continue
             ctx = self._ctx(profile, now)
+            ctx.in_segment = True
             member = self._resolve(eval_filter(definition, ctx), ctx, f"segment:{seg_id}")
             was_member = seg_id in profile.segments
             if member and not was_member:
@@ -564,6 +575,7 @@ class Simulator:
             ctx = self._ctx(profile, now, flow_id=flow.id)
             ctx.trigger_event = trigger_event
             ctx.run_entered_at = now
+            ctx.flow_states_reentry = self._states_reentry(flow)
             if not self._resolve(eval_filter(flow.profile_filter, ctx), ctx, scope):
                 self._log(TraceEntry(now, profile.id, "entry-blocked", "flow filter", flow.id))
                 return
@@ -620,7 +632,8 @@ class Simulator:
         # next step, where the filter is checked again. Delays and splits are not "actions"
         # in that sense and are not gated (assumption, SEMANTICS.md).
         if flow.profile_filter and action.type not in _UNGATED_ACTION_TYPES:
-            ctx = self._ctx(profile, now, run)
+            ctx = self._ctx(profile, now, run, sample_key=f"flow filter:{action.id}")
+            ctx.flow_states_reentry = self._states_reentry(flow)
             if not self._resolve(eval_filter(flow.profile_filter, ctx), ctx, f"flow:{flow.id}"):
                 self.action_hits[(flow.id, action.id)] += 1
                 reason = "flow filter"
@@ -749,7 +762,7 @@ class Simulator:
     def _do_conditional_split(
         self, now: int, run: Run, flow: Flow, profile: ProfileState, action: Action
     ) -> None:
-        ctx = self._ctx(profile, now, run)
+        ctx = self._ctx(profile, now, run, sample_key=action.id)
         result = self._resolve(
             eval_filter(action.data.get("profile_filter"), ctx), ctx, f"flow:{flow.id}"
         )
@@ -792,7 +805,7 @@ class Simulator:
             if branch.is_else:
                 chosen = branch
                 break
-            ctx = self._ctx(profile, now, run)
+            ctx = self._ctx(profile, now, run, sample_key=f"{action.id}:{branch.branch_id}")
             if self._resolve(eval_filter(branch.filter, ctx), ctx, f"flow:{flow.id}"):
                 chosen = branch
                 break
@@ -830,7 +843,7 @@ class Simulator:
         else:
             filters = msg.get("additional_filters")
             if filters:
-                ctx = self._ctx(profile, now, run)
+                ctx = self._ctx(profile, now, run, sample_key=action.id)
                 if not self._resolve(eval_filter(filters, ctx), ctx, f"flow:{flow.id}"):
                     reason = "message filter"
             if (

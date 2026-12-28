@@ -141,7 +141,7 @@ def test_value_filter(flt: dict[str, Any], value: Any, expected: Tri) -> None:
         (None, (None, NOW)),
         ({"type": "date", "operator": "alltime"}, (None, NOW)),
         ({"type": "date", "operator": "alltime-until-now"}, (None, NOW)),
-        ({"type": "date", "operator": "flow-start"}, (NOW - HOUR, NOW)),
+        ({"type": "date", "operator": "flow-start"}, (NOW - HOUR + 1, NOW)),
         (
             {"type": "date", "operator": "in-the-last", "unit": "hour", "quantity": 3},
             (NOW - 3 * HOUR, NOW),

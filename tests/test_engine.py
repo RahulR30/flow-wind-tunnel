@@ -147,6 +147,19 @@ class TestEntryAndFilters:
         assert len(r.deliveries) == 1
         assert ("entry-blocked", "trigger filter") in kinds(r)
 
+    def test_event_that_starts_a_flow_is_not_since_starting_it(self) -> None:
+        # Klaviyo's own winback recipe: triggered by an order, skipped after the *next* order.
+        flow = metric_flow(
+            "F",
+            "order",
+            [delay("1", "2", 24), email("2")],
+            profile_filter=flt([zero_since_start(M["order"])]),
+        )
+        once = [TrackEvent(at(0, 9), "p", M["order"])]
+        assert [d.time for d in run(snapshot(flow), once).deliveries] == [at(1, 9)]
+        twice = [*once, TrackEvent(at(0, 15), "p", M["order"])]
+        assert [d.time for d in run(snapshot(flow), twice).deliveries] == [at(1, 15)]
+
     def test_flow_filter_rechecked_before_each_action(self) -> None:
         snap = snapshot(
             metric_flow(

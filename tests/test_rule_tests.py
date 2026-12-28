@@ -34,12 +34,56 @@ def test_flows_match_klaviyos_schema_and_are_created_as_drafts(validator: Any) -
         assert set(_statuses(create)) == {"draft"}, flow.name
 
 
-def test_every_flow_has_an_exact_prediction_and_no_email_is_sent() -> None:
+# What Klaviyo did on 2026-12-28 for all three test profiles (docs/VERIFY.md, "Rule test results"),
+# not what the simulator said beforehand: it was wrong about 10, 12, 13 and 17. Values that arrived
+# a minute or so after the check are listed as the value they settled on. Flow 16's second check
+# (the next day) is a prediction.
+LIVE: dict[tuple[str, int, str], str | None] = {
+    ("01", 3, "wtr_filter_a"): "ran",
+    ("01", 14, "wtr_filter_b"): None,
+    ("01", 35, "wtr_filter_b"): None,
+    ("01", 35, "wtr_filter_c"): "ran",
+    ("01", 35, "wtr_filter_d"): "ran",
+    ("02", 25, "wtr_gated_split"): "yes",
+    ("03", 5, "wtr_message"): "ran",
+    ("04", 5, "wtr_branch_specific_first"): "first",
+    ("05", 5, "wtr_branch_general_first"): "first",
+    ("06", 3, "wtr_list_default"): "in",
+    ("06", 9, "wtr_list_default"): "cleared",
+    ("06", 25, "wtr_list_default"): "cleared",
+    ("07", 3, "wtr_list_allowed"): "in",
+    ("07", 9, "wtr_list_allowed"): "cleared",
+    ("07", 25, "wtr_list_allowed"): "in",
+    ("08", 5, "wtr_missing_not_equals"): "yes",
+    ("09", 5, "wtr_missing_not_contains"): "yes",
+    ("10", 5, "wtr_missing_is_false"): "yes",
+    ("11", 5, "wtr_missing_less_than"): "no",
+    ("12", 9, "wtr_trigger_counts"): "no",
+    ("13", 9, "wtr_not_in_flow"): "ran",
+    ("13", 25, "wtr_not_in_flow"): "ran",
+    ("14", 4, "wtr_hourly"): "in",
+    ("14", 35, "wtr_hourly"): "cleared",
+    ("14", 75, "wtr_hourly"): "in",
+    ("15", 19, "wtr_overlap"): "ran",
+    ("15", 23, "wtr_overlap"): "cleared",
+    ("15", 30, "wtr_overlap"): "ran",
+    ("16", 60, "wtr_until"): None,
+    ("16", rules.DAY, "wtr_until"): "ran",
+    ("18", 5, "wtr_update_seen"): "yes",
+}
+
+
+def test_simulator_reproduces_what_klaviyo_did() -> None:
     snapshot, rule_list = rules.offline_snapshot()
-    result = rules.predict(snapshot, ["a", "b", "c", "d"], T0, rule_list)
-    assert result.exact, result.unknown
+    result = rules.predict(snapshot, [f"p{i}" for i in range(40)], T0, rule_list)
+    assert {(c.flow, c.minute, c.key): v for c, v in result.checks.items()} == LIVE
     assert result.sends == 0
-    assert all(len(paths) == 1 for paths in result.sample)  # flow 17: always the same path
+    # 17: each run draws again, so about 3 in 4 people take both paths within three runs.
+    assert 20 <= sum(len(paths) == 2 for paths in result.sample) <= 38
+    # 13: the old "has not been in this flow" filter without re-entry criteria is flagged.
+    assert [u.split(" ", 1)[1] for u in result.unknown] == [
+        "profile-not-in-flow:flow filter without re-entry criteria"
+    ]
     numbers = {f.name[len(rules.PREFIX) :][:2] for f in snapshot.flows}
     assert numbers == {c.flow for c in result.checks} | {"17"}
 
