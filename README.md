@@ -268,6 +268,24 @@ uv run ruff check . && uv run ruff format --check . && uv run mypy src tests
 - Engine tests for delays across DST, re-entry, every trigger type, Smart Sending,
   transactional, consent, splits, campaigns, list updates and cycle detection.
 - A property-based test (Hypothesis) checking determinism and invariants on random populations.
+- **Stress test** ([tests/stress.py](tests/stress.py); a small slice runs in CI):
+  - *Random valid accounts:* a separate checker recomputes every step of every shopper from the raw
+    flow JSON (who enters, which branch, when a delay ends, sent or skipped and why) and must agree
+    with the simulator. Last full run: 3,000 accounts, no disagreements. The checker is tested too:
+    bugs planted in the simulator must make it complain.
+  - *Damaged accounts:* missing fields, wrong types, dangling links, loops. The audit must finish
+    and must not crash. Last full run: 10,416 damaged flows, no crashes or hangs.
+  - *Scale:* a 5,000-step flow, one profile with 5,000 events, 100 flows at once, and 20,000
+    shoppers. An audit of the demo account with 100,000 shoppers (the maximum) took about 3 minutes
+    and 1.4 GB of memory.
+  - *What it found, now fixed:* the fix planner skipped a needed "has not ordered" condition when
+    the message already had it as one side of an OR; "no orders over $100" was read as "no orders";
+    a delay passing through the hour skipped by daylight saving ended an hour late; a flow that
+    re-adds people to its own trigger list never finished; one malformed or looping flow crashed
+    the whole audit; and some unreadable settings were ignored without a warning.
+  - *What it cannot show:* that Klaviyo itself behaves this way. The simulator and the checker
+    share one reading of Klaviyo's rules; only [the live test](docs/VERIFY.md) checks that reading.
+  - Run it with `uv run python tests/stress.py --accounts 3000` (about 5 minutes on 4 cores).
 - Golden tests on the demo account: planted issues are found, the fix plan converges, a
   second plan proposes nothing, and Maya's story holds.
 - Client tests against a local fake Klaviyo server (the SDK's real HTTP stack, no mocks):
@@ -293,8 +311,9 @@ uv run ruff check . && uv run ruff format --check . && uv run mypy src tests
   - *Verification:* I ran the live test on my own Klaviyo account and test addresses. I read
     Klaviyo's skip reasons in its interface, which the API does not expose, and compared them with
     the predictions. I also checked the tool's edits in Klaviyo's flow builder.
-  - *Tests:* I reviewed the automated tests to make sure they check real behaviour, and
-    stress-tested the tool to look for gaps. The known ones are listed under
+  - *Tests:* I reviewed the automated tests to make sure they check real behaviour, and had a
+    stress test built to look for gaps. What it found and fixed is listed under
+    [Testing and quality](#testing-and-quality); the known remaining gaps are under
     [Accuracy and limits](#accuracy-and-limits).
 - **At runtime:** the simulator, linter and fix planner use **no AI model**. They are
   deterministic code, so their answers are reproducible and explainable. AI enters only as a
@@ -335,5 +354,5 @@ src/windtunnel/
 docs/SEMANTICS.md   every simulation rule and its source
 docs/VERIFY.md      live-account test: checklist, predictions and results
 examples/           reproducible snippets
-tests/              unit, property, golden, HTTP and schema tests
+tests/              unit, property, golden, HTTP, schema and stress tests
 ```

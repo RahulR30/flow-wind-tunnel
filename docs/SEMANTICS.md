@@ -104,6 +104,19 @@ These are definitions, not claims about Klaviyo, and they are adjustable in `ana
 treats it as matching and `"fail"` as not matching. Running both gives an upper and a lower
 bound. Every report states whether the result is exact and lists the features involved.
 
+Damaged or unreadable input is handled the same way: reported, never guessed at. (Design choices.)
+
+| Input | What happens |
+|---|---|
+| A flow whose trigger, flow filter, re-entry criteria or action list is unreadable, or whose steps form a loop | The flow is left out of the simulation; the others still run. |
+| A step whose settings are unreadable (an unknown delay unit, a missing delay length, an unknown status...) | Runs stop at that step, because what follows it cannot be known. |
+| A condition that is incomplete or cannot be evaluated (an invalid regular expression...), or membership of a list or segment that is not in the snapshot | UNKNOWN |
+| A trigger metric, list or segment that is not in the snapshot | The flow never starts; the result is marked inexact. |
+| A flow that keeps re-adding someone to the list or segment that triggers it | Cut after 50 entries in 24 hours. What Klaviyo does here has not been tested. |
+
+The first two also appear as a WT001 finding. `windtunnel apply` refuses to write a flow that has
+any unreadable part.
+
 ## Comparisons
 
 `compare` and the MCP tool `simulate_change` replay the **same** synthetic customers and the

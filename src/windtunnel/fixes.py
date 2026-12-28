@@ -14,6 +14,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from windtunnel.checks import definition_problem, filter_groups
 from windtunnel.snapshot import AccountSnapshot, FlowRef
 
 
@@ -77,13 +78,14 @@ def _without_nulls(value: Any) -> Any:
 
 
 def _condition_present(message: Mapping[str, Any], condition: Mapping[str, Any]) -> bool:
-    filters = message.get("additional_filters") or {}
+    """True if the message already requires ``condition``.
+
+    Only a group holding nothing else counts: conditions within a group are alternatives (OR),
+    so next to another one the condition can be bypassed.
+    """
     wanted = _without_nulls(condition)
-    return any(
-        _without_nulls(c) == wanted
-        for group in filters.get("condition_groups") or []
-        for c in group.get("conditions") or []
-    )
+    groups = filter_groups(message.get("additional_filters")) or []
+    return any(len(group) == 1 and _without_nulls(group[0]) == wanted for group in groups)
 
 
 def apply_op_to_action(action: dict[str, Any], op: FixOp) -> bool:
@@ -108,6 +110,16 @@ def apply_op_to_action(action: dict[str, Any], op: FixOp) -> bool:
     return changed
 
 
+def find_action(definition: Mapping[str, Any], action_id: str) -> int | None:
+    """Index of an action by its id (or temporary id), skipping entries that are not actions."""
+    for i, action in enumerate(definition.get("actions") or []):
+        if isinstance(action, Mapping):
+            own = action.get("id") or action.get("temporary_id")
+            if own is not None and str(own) == action_id:
+                return i
+    return None
+
+
 @dataclass(frozen=True, slots=True)
 class AppliedFix:
     op: FixOp
@@ -125,11 +137,10 @@ def apply_fixes(
         definition = flows.get(op.flow_id)
         if definition is None:
             raise KeyError(f"Unknown flow {op.flow_id}")
-        action = next(
-            (a for a in definition.get("actions", []) if str(a.get("id")) == op.action_id), None
-        )
-        if action is None:
+        index = find_action(definition, op.action_id)
+        if index is None:
             raise KeyError(f"Unknown action {op.action_id} in flow {op.flow_id}")
+        action = definition["actions"][index]
         before = copy.deepcopy(action)
         if apply_op_to_action(action, op):
             applied.append(AppliedFix(op, before, copy.deepcopy(action)))
@@ -160,15 +171,13 @@ def replace_actions(snapshot: AccountSnapshot, changes: Iterable[ActionChange]) 
         definition = flows.get(change.flow_id)
         if definition is None:
             raise KeyError(f"Unknown flow {change.flow_id}")
-        actions = definition.get("actions", [])
-        index = next(
-            (i for i, a in enumerate(actions) if str(a.get("id")) == change.action_id), None
-        )
+        index = find_action(definition, change.action_id)
         if index is None:
             raise KeyError(f"Unknown action {change.action_id} in flow {change.flow_id}")
         new_id = change.definition.get("id")
         if new_id is not None and str(new_id) != change.action_id:
             raise ValueError(f"Definition id {new_id!r} does not match action {change.action_id}")
+        actions = definition["actions"]
         replacement = copy.deepcopy(dict(change.definition))
         replacement["id"] = actions[index].get("id")
         actions[index] = replacement
@@ -222,7 +231,11 @@ def to_create_definition(
 
     ``force_draft`` sets every action status to ``draft``. The create endpoint takes no flow
     status, so this is what guarantees that a copy cannot message real customers.
+
+    Raises ``ValueError`` if any part of the flow is unreadable: half a flow is not a copy.
     """
+    if problem := definition_problem(definition):
+        raise ValueError(f"This flow cannot be copied: {problem}")
     out = copy.deepcopy(dict(definition))
     mapping: dict[str, str] = {}
     for index, action in enumerate(out.get("actions", [])):

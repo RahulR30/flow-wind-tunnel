@@ -26,15 +26,13 @@ from datetime import date, datetime, timedelta
 from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
+from windtunnel.checks import DELAY_UNIT_SECONDS, WEEKDAYS, parse_clock
 from windtunnel.conditions import EvalContext, Tri, eval_filter
 from windtunnel.model import Action, Flow, parse_flow
 from windtunnel.snapshot import AccountSnapshot
 from windtunnel.state import Delivery, EmailConsent, Event, ProfileState, SmsConsent
 
 UnknownPolicy = Literal["pass", "fail"]
-
-DELAY_UNIT_SECONDS = {"minutes": 60, "hours": 3600, "days": 86400}
-WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
 
 
 class SimulationError(RuntimeError):
@@ -200,6 +198,10 @@ _UNGATED_ACTION_TYPES = frozenset(
 
 _NO_CONSENT = "no marketing consent"  # Klaviyo: "Person Suppressed"
 
+# A flow can add someone back to the list or segment that triggers it, without end. Nobody joins
+# one this often in a day otherwise, so past this point the loop is cut and reported.
+_MAX_JOINS_PER_DAY = 50
+
 _PRIORITY_STIMULUS = 0
 _PRIORITY_DATE_ENTRY = 1
 _PRIORITY_STEP = 2
@@ -219,11 +221,27 @@ class Simulator:
         if flow_overrides:
             flows.update(flow_overrides)
         self.flows = flows
-        self.active_flows = [f for f in flows.values() if f.status in config.include_flow_statuses]
+        included = [f for f in flows.values() if f.status in config.include_flow_statuses]
+        # Klaviyo's flows never loop, so a loop means the definition is damaged. Such a flow is
+        # left out and reported: running it would send the same message over and over.
+        self._left_out = {
+            f.id: "flow:unreadable" if f.problem else "flow:loop"
+            for f in included
+            if f.problem or f.find_cycle()
+        }
+        self.active_flows = [f for f in included if f.id not in self._left_out]
         self.segments = {s.id: s.definition for s in snapshot.segments}
         self.received_metric = {
             "email": snapshot.metric_id("Received Email"),
             "sms": snapshot.metric_id("Received SMS"),
+        }
+        lists = {x.id for x in snapshot.lists}
+        readable = {sid for sid, d in self.segments.items() if d}
+        self._known_groups = frozenset(lists | readable)
+        self._trigger_refs = {
+            "metric": {m.id for m in snapshot.metrics},
+            "list": lists,
+            "segment": readable,
         }
         self._time_sensitive_segments = [
             sid for sid, d in self.segments.items() if d and _is_time_sensitive(d)
@@ -251,12 +269,19 @@ class Simulator:
         self._date_versions: dict[tuple[str, str], int] = {}
 
         start, end = self.config.start, self.config.end
+        for flow_id, label in self._left_out.items():
+            self.unknown_features[(f"flow:{flow_id}", label)] += 1
         for flow in self.active_flows:
             if flow.trigger is None or flow.trigger.kind == "unsupported":
                 # The flow can never start here, which would silently understate its sends.
                 kind = flow.trigger.raw.get("type") if flow.trigger else "none"
                 detail = flow.trigger.raw.get("date_field_type") if flow.trigger else None
                 label = f"trigger:{kind}" + (f":{detail}" if detail else "")
+                self.unknown_features[(f"flow:{flow.id}", label)] += 1
+            elif flow.trigger.ref_id not in self._trigger_refs.get(
+                flow.trigger.kind, {flow.trigger.ref_id}
+            ):
+                label = f"trigger:{flow.trigger.kind} {flow.trigger.ref_id} not in snapshot"
                 self.unknown_features[(f"flow:{flow.id}", label)] += 1
         for h in sorted(scenario.history, key=lambda e: (e.time, e.profile_id)):
             if h.time >= start:
@@ -359,6 +384,7 @@ class Simulator:
             flow_id=run.flow_id if run else flow_id,
             run_entered_at=run.entered_at if run else None,
             trigger_event=run.trigger_event if run else None,
+            known_groups=self._known_groups,
         )
 
     # -- stimuli ----------------------------------------------------------------------
@@ -517,6 +543,18 @@ class Simulator:
             self._log(TraceEntry(now, profile.id, "entry-blocked", "re-entry criteria", flow.id))
             return
         trig = flow.trigger
+        entries = profile.flow_entries.get(flow.id, [])
+        if (
+            trig
+            and trig.kind in ("list", "segment")
+            and len(entries) >= _MAX_JOINS_PER_DAY
+            and entries[-_MAX_JOINS_PER_DAY] > now - 86400
+        ):
+            self.unknown_features[(scope, "flow:keeps re-triggering itself")] += 1
+            self._log(
+                TraceEntry(now, profile.id, "entry-blocked", "keeps re-triggering itself", flow.id)
+            )
+            return
         if trig and trig.trigger_filter:
             ctx = self._ctx(profile, now, flow_id=flow.id)
             ctx.trigger_event = trigger_event
@@ -561,6 +599,23 @@ class Simulator:
         if run.steps > self.config.max_steps_per_run:
             raise SimulationError(f"Run {run.id} in flow {flow.id} exceeded max steps (cycle?)")
         action = flow.actions[action_id]
+        if action.problem:
+            # What this step does, or when it ends, cannot be known, so nor can what follows it.
+            self.action_hits[(flow.id, action.id)] += 1
+            self.unknown_features[(f"flow:{flow.id}", f"action:{action.type}:unreadable")] += 1
+            self._log(
+                TraceEntry(
+                    now,
+                    profile.id,
+                    "unsupported",
+                    f"{action.type} is unreadable ({action.problem}); stopping here",
+                    flow.id,
+                    action.id,
+                    run.id,
+                )
+            )
+            self._finish(now, run, "stopped-unreadable-step")
+            return
         # Help center ("Understanding flow triggers and filters"): profile filters are checked
         # before flow actions; failing one skips that action and the person moves on to the
         # next step, where the filter is checked again. Delays and splits are not "actions"
@@ -676,7 +731,7 @@ class Simulator:
         except ValueError:
             dom = None
         target_day = _add_offset(entry_day, trig.offset_value, trig.offset_unit, dom)
-        hh, mm, ss = _parse_clock(data.get("target_time")) if data.get("target_time") else (0, 0, 0)
+        hh, mm, ss = parse_clock(data.get("target_time")) if data.get("target_time") else (0, 0, 0)
         target = datetime(target_day.year, target_day.month, target_day.day, hh, mm, ss, tzinfo=tz)
         resume = max(now, int(target.timestamp()))
         self._log(
@@ -940,13 +995,6 @@ class Simulator:
 # ---------------------------------------------------------------------------------------
 
 
-def _parse_clock(value: Any) -> tuple[int, int, int]:
-    """Parse "HH:MM" or "HH:MM:SS" (an optional fractional/offset suffix is ignored)."""
-    parts = [int(x[:2]) for x in str(value).split(":")[:3]]
-    hh, mm, ss = [*parts, 0, 0, 0][:3]
-    return hh, mm, ss
-
-
 def compute_delay(
     now: int,
     value: int,
@@ -966,27 +1014,27 @@ def compute_delay(
     """
     if unit not in DELAY_UNIT_SECONDS:
         raise SimulationError(f"Unknown delay unit {unit!r}")
-    if unit == "days":
-        # Calendar days in the profile's timezone: "1 day" across a DST change keeps the
-        # wall-clock time (assumption, SEMANTICS.md).  Aware arithmetic in Python is wall-clock.
-        local = datetime.fromtimestamp(now, tz) + timedelta(days=value)
-        resume = datetime.fromtimestamp(local.timestamp(), tz)
-    else:
-        resume = datetime.fromtimestamp(now + value * DELAY_UNIT_SECONDS[unit], tz)
-    if until_time:
-        hh, mm, ss = _parse_clock(until_time)
-        candidate = resume.replace(hour=hh, minute=mm, second=ss, microsecond=0)
-        calendar_days = unit == "days" and value > 0
-        if candidate < resume and not calendar_days:
-            candidate = (candidate + timedelta(days=1)).replace(hour=hh, minute=mm, second=ss)
-        resume = candidate
     allowed = {w.lower() for w in weekdays or []}
+    resume = now + (0 if unit == "days" else value * DELAY_UNIT_SECONDS[unit])
+    # Calendar days in the profile's timezone: "1 day" across a DST change keeps the wall-clock
+    # time (assumption, SEMANTICS.md). Dates move on the wall clock, without a timezone, and are
+    # converted once at the end; otherwise passing through a skipped hour would shift the time.
+    wall = datetime.fromtimestamp(resume, tz).replace(tzinfo=None)
+    moved = unit == "days" and value > 0
+    if moved:
+        wall += timedelta(days=value)
+    if until_time:
+        hh, mm, ss = parse_clock(until_time)
+        candidate = wall.replace(hour=hh, minute=mm, second=ss, microsecond=0)
+        if candidate < wall and not moved:
+            candidate += timedelta(days=1)
+        wall, moved = candidate, True
     if allowed:
         for _ in range(7):
-            if WEEKDAYS[resume.weekday()] in allowed:
+            if WEEKDAYS[wall.weekday()] in allowed:
                 break
-            resume = resume + timedelta(days=1)
-    return int(resume.timestamp())
+            wall, moved = wall + timedelta(days=1), True
+    return max(now, int(wall.replace(tzinfo=tz).timestamp())) if moved else resume
 
 
 def _all_weekdays(days: Any) -> bool:
@@ -1037,7 +1085,7 @@ def _date_trigger_times(
     except ValueError:
         return []
     tz = ZoneInfo(tz_name)
-    hh, mm, ss = _parse_clock(trigger_time) if trigger_time else (0, 0, 0)
+    hh, mm, ss = parse_clock(trigger_time) if trigger_time else (0, 0, 0)
 
     def shift(d: datetime) -> datetime:
         if offset_unit == "days":

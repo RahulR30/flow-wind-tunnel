@@ -22,6 +22,7 @@ from conftest import (
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
+from windtunnel.analysis import Policy
 from windtunnel.engine import (
     AddToList,
     CampaignSend,
@@ -35,6 +36,7 @@ from windtunnel.engine import (
     compute_delay,
     simulate,
 )
+from windtunnel.rules import static_findings
 from windtunnel.snapshot import AccountSnapshot, FlowRef, SegmentRef
 from windtunnel.state import ProfileState
 
@@ -697,10 +699,19 @@ class TestHonestyAndSafety:
         assert len(r.deliveries) == 1
         assert r.unknown_features[("flow:A", "action:code")] == 1
 
-    def test_cycle_is_caught(self) -> None:
-        snap = snapshot(metric_flow("A", "cart", [delay("1", "2", 1), delay("2", "1", 1)]))
+    def test_cycle_is_reported_and_does_not_stop_the_audit(self) -> None:
+        loop = metric_flow("A", "cart", [email("0", "1"), delay("1", "2", 1), delay("2", "1", 1)])
+        snap = snapshot(loop, metric_flow("B", "cart", [email("1")]))
+        r = run(snap, [TrackEvent(at(0, 9), "p", M["cart"])], days=120)
+        assert [d.source_id for d in r.deliveries] == ["B"]
+        assert not r.is_exact
+        findings = static_findings(r, Policy())
+        assert any(f.rule == "WT001" and "Cycle" in f.detail for f in findings)
+
+    def test_step_limit(self) -> None:
+        snap = snapshot(metric_flow("A", "cart", [email("1", "2"), email("2", "3"), email("3")]))
         with pytest.raises(SimulationError, match="max steps"):
-            run(snap, [TrackEvent(at(0, 9), "p", M["cart"])], days=120)
+            run(snap, [TrackEvent(at(0, 9), "p", M["cart"])], max_steps_per_run=2)
 
     def test_scenario_is_not_mutated(self) -> None:
         snap = snapshot(metric_flow("A", "cart", [email("1")]))

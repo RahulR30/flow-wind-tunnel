@@ -127,7 +127,10 @@ def signup_list_id(snapshot: AccountSnapshot, name: str = "Newsletter") -> str |
     for flow in snapshot.flows:
         if flow.status != "live":
             continue
-        for trig in flow.definition.get("triggers") or []:
+        triggers = flow.definition.get("triggers")
+        for trig in triggers if isinstance(triggers, list) else []:
+            if not isinstance(trig, dict):
+                continue
             if trig.get("type") == "list" and str(trig.get("id")) in known:
                 return str(trig["id"])
     return None

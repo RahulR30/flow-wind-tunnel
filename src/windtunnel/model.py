@@ -12,6 +12,7 @@ from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+from windtunnel.checks import action_problem, flow_problem
 from windtunnel.snapshot import FlowRef
 
 # Action types whose semantics the engine models exactly (see docs/SEMANTICS.md).
@@ -73,6 +74,7 @@ class Action:
     next_if_false: str | None = None
     # multi-branch-split: ordered (branch_id, filter, next, is_else)
     branches: tuple[Branch, ...] = ()
+    problem: str | None = None  # why the step cannot be simulated (see checks.py)
 
     @property
     def supported(self) -> bool:
@@ -159,6 +161,7 @@ class Flow:
     reentry_duration: int | None
     raw: Mapping[str, Any]
     parse_warnings: tuple[str, ...] = field(default=())
+    problem: str | None = None  # why the flow cannot be simulated at all (see checks.py)
 
     @property
     def trigger(self) -> Trigger | None:
@@ -179,36 +182,30 @@ class Flow:
         return seen
 
     def find_cycle(self) -> list[str] | None:
-        """Return one cycle in the action graph, if any (flows are expected to be DAGs)."""
-        white, grey, black = 0, 1, 2
-        color = dict.fromkeys(self.actions, white)
-        parent: dict[str, str] = {}
+        """Return one cycle in the action graph, if any (flows are expected to be DAGs).
 
-        def visit(node: str) -> list[str] | None:
-            color[node] = grey
-            for succ in self.actions[node].successors():
-                if succ not in self.actions:
-                    continue
-                if color[succ] == grey:
-                    cycle = [succ, node]
-                    cur = node
-                    while cur != succ and cur in parent:
-                        cur = parent[cur]
-                        cycle.append(cur)
-                    return list(reversed(cycle))
-                if color[succ] == white:
-                    parent[succ] = node
-                    found = visit(succ)
-                    if found:
-                        return found
-            color[node] = black
-            return None
-
-        for node in self.actions:
-            if color[node] == white:
-                found = visit(node)
-                if found:
-                    return found
+        Depth-first with an explicit stack, so a very long flow cannot hit the recursion limit.
+        """
+        finished: set[str] = set()
+        for root in self.actions:
+            if root in finished:
+                continue
+            path = [root]  # the steps currently being explored, in order
+            on_path = {root}
+            todo = [iter(self.actions[root].successors())]
+            while todo:
+                succ = next(todo[-1], None)
+                if succ is None:
+                    todo.pop()
+                    done = path.pop()
+                    on_path.discard(done)
+                    finished.add(done)
+                elif succ in on_path:
+                    return [*path[path.index(succ) :], succ]
+                elif succ in self.actions and succ not in finished:
+                    path.append(succ)
+                    on_path.add(succ)
+                    todo.append(iter(self.actions[succ].successors()))
         return None
 
 
@@ -252,10 +249,13 @@ def _parse_action(raw: Mapping[str, Any], warnings: list[str]) -> Action | None:
     if action_id is None or not isinstance(action_type, str):
         warnings.append(f"Skipped an action without id/type: {dict(raw)!r:.120}")
         return None
+    problem = action_problem(raw)
+    if problem:
+        warnings.append(f"Action {action_id} ({action_type}) cannot be simulated: {problem}.")
     links = raw.get("links") if isinstance(raw.get("links"), Mapping) else {}
     assert isinstance(links, Mapping)
     branches: list[Branch] = []
-    if action_type == "multi-branch-split":
+    if action_type == "multi-branch-split" and not problem:
         data = raw.get("data") if isinstance(raw.get("data"), Mapping) else {}
         assert isinstance(data, Mapping)
         for index, b in enumerate(data.get("branches") or []):
@@ -278,11 +278,27 @@ def _parse_action(raw: Mapping[str, Any], warnings: list[str]) -> Action | None:
         next_if_true=_str_or_none(links.get("next_if_true")),
         next_if_false=_str_or_none(links.get("next_if_false")),
         branches=tuple(branches),
+        problem=problem,
     )
 
 
 def parse_flow(ref: FlowRef) -> Flow:
     definition = ref.definition
+    if problem := flow_problem(definition):
+        return Flow(
+            id=ref.id,
+            name=ref.name,
+            status=ref.status,
+            triggers=(),
+            profile_filter=None,
+            actions={},
+            entry_action_id=None,
+            reentry_unit=None,
+            reentry_duration=None,
+            raw=definition,
+            parse_warnings=(f"This flow cannot be simulated: {problem}.",),
+            problem=problem,
+        )
     warnings: list[str] = []
     triggers = tuple(_parse_trigger(t) for t in definition.get("triggers") or [])
     if len(triggers) > 1:

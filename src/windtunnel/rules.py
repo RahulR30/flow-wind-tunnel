@@ -51,7 +51,11 @@ def finding_to_dict(f: Finding) -> dict[str, Any]:
 
 
 def _message_actions(flow: Flow) -> list[str]:
-    return [a.id for a in flow.iter_actions() if a.is_message and a.status != "disabled"]
+    return [
+        a.id
+        for a in flow.iter_actions()
+        if a.is_message and a.status != "disabled" and not a.problem
+    ]
 
 
 def _excludes(flow: Flow, action_id: str, metric_id: str) -> bool:
@@ -152,11 +156,11 @@ def static_findings(result: SimulationResult, policy: Policy) -> list[Finding]:
 
         # WT004 behavioural flow without a conversion exit
         if rank is not None and conversion_id is not None:
+            for_buyers = converted_only_actions(flow, conversion_id)
             missing = [
                 aid
                 for aid in _message_actions(flow)
-                if not _excludes(flow, aid, conversion_id)
-                and aid not in converted_only_actions(flow, conversion_id)
+                if not _excludes(flow, aid, conversion_id) and aid not in for_buyers
             ]
             if missing:
                 findings.append(

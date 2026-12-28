@@ -7,38 +7,42 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+from windtunnel.checks import filter_groups
 from windtunnel.engine import SimulationResult
 from windtunnel.model import Flow
 from windtunnel.state import Delivery
 
 
 def _is_count_since_start(c: Mapping[str, Any], metric_id: str) -> bool:
+    timeframe = c.get("timeframe_filter")
     return (
         c.get("type") == "profile-metric"
         and str(c.get("metric_id")) == metric_id
         and c.get("measurement") == "count"
-        and (c.get("timeframe_filter") or {}).get("operator") == "flow-start"
+        and not c.get("metric_filters")  # "zero orders over $100" is not "zero orders"
+        and isinstance(timeframe, Mapping)
+        and timeframe.get("operator") == "flow-start"
     )
 
 
 def _single_conditions(flt: Mapping[str, Any] | None) -> list[Mapping[str, Any]]:
     """Conditions that stand alone in their group (groups are ANDed, conditions ORed)."""
-    out: list[Mapping[str, Any]] = []
-    for group in (flt or {}).get("condition_groups") or []:
-        conditions = group.get("conditions") or []
-        if len(conditions) == 1 and isinstance(conditions[0], Mapping):
-            out.append(conditions[0])
-    return out
+    return [group[0] for group in filter_groups(flt) or [] if len(group) == 1]
+
+
+def _measurement(c: Mapping[str, Any]) -> tuple[Any, Any]:
+    mf = c.get("measurement_filter")
+    return (mf.get("operator"), mf.get("value")) if isinstance(mf, Mapping) else (None, None)
 
 
 def requires_zero_since_start(flt: Mapping[str, Any] | None, metric_id: str) -> bool:
     """True if ``flt`` requires '<metric> zero times since starting this flow' on its own."""
     for c in _single_conditions(flt):
-        mf = c.get("measurement_filter") or {}
+        op, value = _measurement(c)
         if (
             _is_count_since_start(c, metric_id)
-            and mf.get("operator") in ("equals", "less-than-or-equal")
-            and mf.get("value") == 0
+            and op in ("equals", "less-than-or-equal")
+            and value == 0
         ):
             return True
     return False
@@ -47,8 +51,7 @@ def requires_zero_since_start(flt: Mapping[str, Any] | None, metric_id: str) -> 
 def requires_some_since_start(flt: Mapping[str, Any] | None, metric_id: str) -> bool:
     """True if ``flt`` requires '<metric> at least once since starting this flow' on its own."""
     for c in _single_conditions(flt):
-        mf = c.get("measurement_filter") or {}
-        op, value = mf.get("operator"), mf.get("value")
+        op, value = _measurement(c)
         if _is_count_since_start(c, metric_id) and (
             (op == "greater-than" and value == 0) or (op == "greater-than-or-equal" and value == 1)
         ):
@@ -68,7 +71,7 @@ def converted_only_actions(flow: Flow, metric_id: str) -> frozenset[str]:
         if action.type == "conditional-split":
             flt = action.data.get("profile_filter")
             flt = flt if isinstance(flt, Mapping) else None
-            groups = (flt or {}).get("condition_groups") or []
+            groups = filter_groups(flt) or []
             if (
                 action.next_if_false
                 and len(groups) == 1

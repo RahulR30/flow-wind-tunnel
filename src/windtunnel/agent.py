@@ -22,7 +22,7 @@ from zoneinfo import ZoneInfo
 
 from windtunnel.analysis import Policy
 from windtunnel.engine import Scenario, SimConfig
-from windtunnel.fixes import ActionChange, replace_actions
+from windtunnel.fixes import ActionChange, find_action, replace_actions
 from windtunnel.model import Flow, parse_flow
 from windtunnel.plan import AUTO_FIX_RULES, Audit, audit, build_scenarios, plan_fixes
 from windtunnel.rules import Finding, finding_to_dict
@@ -115,10 +115,10 @@ class WindTunnel:
         ref = next((f for f in self.snapshot.flows if f.id == flow_id), None)
         if ref is None:
             raise ChangeRejected(f"Unknown flow {flow_id!r}")
-        for action in ref.definition.get("actions", []):
-            if str(action.get("id")) == action_id:
-                return copy.deepcopy(dict(action))
-        raise ChangeRejected(f"Unknown action {action_id!r} in flow {flow_id!r}")
+        index = find_action(ref.definition, action_id)
+        if index is None:
+            raise ChangeRejected(f"Unknown action {action_id!r} in flow {flow_id!r}")
+        return copy.deepcopy(dict(ref.definition["actions"][index]))
 
     def lint(self) -> dict[str, Any]:
         first = self.baseline[0]
@@ -155,7 +155,7 @@ class WindTunnel:
             changed = replace_actions(self.snapshot, changes)
         except (KeyError, ValueError) as exc:
             raise ChangeRejected(str(exc).strip("'\"")) from exc
-        warnings = self._validate(changed, {c.flow_id for c in changes})
+        warnings = self._validate(changed, changes)
         after = self._audit_all(changed)
         before = self.baseline
         return {
@@ -224,16 +224,24 @@ class WindTunnel:
     @staticmethod
     def get_action_in(snapshot: AccountSnapshot, change: ActionChange) -> dict[str, Any]:
         ref = next(f for f in snapshot.flows if f.id == change.flow_id)
-        action = next(a for a in ref.definition["actions"] if str(a.get("id")) == change.action_id)
-        return copy.deepcopy(dict(action))
+        index = find_action(ref.definition, change.action_id)
+        assert index is not None  # replace_actions and plan_fixes already found it
+        return copy.deepcopy(dict(ref.definition["actions"][index]))
 
     @staticmethod
-    def _validate(snapshot: AccountSnapshot, flow_ids: set[str]) -> list[str]:
+    def _validate(snapshot: AccountSnapshot, changes: Sequence[ActionChange]) -> list[str]:
         warnings: list[str] = []
+        flow_ids = {c.flow_id for c in changes}
+        changed_actions = {(c.flow_id, c.action_id) for c in changes}
         for ref in snapshot.flows:
             if ref.id not in flow_ids:
                 continue
             flow = parse_flow(ref)
+            if flow.problem:
+                raise ChangeRejected(f"{ref.name} cannot be simulated: {flow.problem}")
+            for a in flow.iter_actions():
+                if a.problem and (ref.id, a.id) in changed_actions:
+                    raise ChangeRejected(f"{ref.name}: action {a.id} is unreadable: {a.problem}")
             cycle = flow.find_cycle()
             if cycle:
                 raise ChangeRejected(f"{ref.name}: the change creates a cycle {' -> '.join(cycle)}")

@@ -20,6 +20,7 @@ from datetime import UTC, datetime
 from enum import Enum
 from typing import Any
 
+from windtunnel.checks import filter_groups
 from windtunnel.state import Event, ProfileState
 
 SECONDS = {"minute": 60, "hour": 3600, "day": 86400, "week": 7 * 86400}
@@ -58,7 +59,8 @@ class EvalContext:
     flow_id: str | None = None
     run_entered_at: int | None = None  # entry time of the run being evaluated (for flow-start)
     trigger_event: Event | None = None
-    segment_membership: Callable[[str], bool] | None = None
+    # Lists, and segments whose definition is readable. None = not checked.
+    known_groups: frozenset[str] | None = None
     unknown_features: set[str] = field(default_factory=set)
 
     def unknown(self, feature: str) -> Tri:
@@ -351,6 +353,13 @@ def _eval_group_membership(cond: Mapping[str, Any], ctx: EvalContext) -> Tri:
         return (start is None or joined >= start) and joined <= end
 
     any_member = any(member(g) for g in group_ids)
+    if (
+        not any_member
+        and ctx.known_groups is not None
+        and not ctx.known_groups.issuperset(group_ids)
+    ):
+        # Nobody can be seen joining it, so "not a member" would be a guess.
+        return ctx.unknown("membership:list or segment not in snapshot")
     return Tri.of(any_member if cond.get("is_member") else not any_member)
 
 
@@ -380,9 +389,20 @@ def _eval_not_sent(cond: Mapping[str, Any], ctx: EvalContext, channel: str) -> T
     return Tri.of(not sent)
 
 
+# Fields the schema requires and without which a condition would quietly mean something else.
+_REQUIRED: Mapping[str, tuple[str, ...]] = {
+    "profile-property": ("property", "filter"),
+    "profile-group-membership": ("is_member", "group_ids"),
+    "profile-metric": ("metric_id", "measurement_filter", "timeframe_filter"),
+    "profile-not-in-flow": ("timeframe_filter",),
+}
+
+
 def eval_condition(cond: Mapping[str, Any], ctx: EvalContext) -> Tri:
     ctype = cond.get("type")
     p = ctx.profile
+    if "steps" not in cond and any(k not in cond for k in _REQUIRED.get(str(ctype), ())):
+        return ctx.unknown(f"condition:{ctype}:incomplete")
     if ctype == "profile-property":
         return eval_value_filter(
             cond.get("filter") or {}, p.get_property(str(cond.get("property"))), ctx
@@ -424,11 +444,19 @@ def eval_filter(flt: Mapping[str, Any] | None, ctx: EvalContext) -> Tri:
     """Evaluate a Klaviyo filter: AND over condition groups, OR within each group."""
     if not flt:
         return Tri.TRUE
-    groups = flt.get("condition_groups") or []
-    results: list[Tri] = []
-    for group in groups:
-        conditions = group.get("conditions") or []
-        if not conditions:
-            continue
-        results.append(any_of([eval_condition(c, ctx) for c in conditions]))
-    return all_of(results)
+    groups = filter_groups(flt)
+    if groups is None:
+        return ctx.unknown("filter:unreadable")
+    return all_of([any_of([_eval_safely(c, ctx) for c in group]) for group in groups if group])
+
+
+def _eval_safely(cond: Mapping[str, Any], ctx: EvalContext) -> Tri:
+    """``eval_condition``, but a condition whose *values* make no sense is UNKNOWN.
+
+    Examples: an invalid regular expression, or a number compared with a word. Evaluating a
+    condition only reads the context, so nothing is left half-done.
+    """
+    try:
+        return eval_condition(cond, ctx)
+    except (AttributeError, KeyError, TypeError, ValueError, OverflowError, re.error):
+        return ctx.unknown(f"condition:{cond.get('type')}:unreadable")

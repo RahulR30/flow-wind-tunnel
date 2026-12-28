@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner
 
 from windtunnel.cli import DEMO_SNAPSHOT, app
@@ -91,3 +92,12 @@ def test_account_without_ecommerce_metrics_fails_cleanly(tmp_path: Path) -> None
     assert r.exit_code == 2
     assert "Cannot build synthetic customers" in r.output
     assert "Traceback" not in r.output
+
+
+@pytest.mark.parametrize("content", ["not json", "[]", '{"flows": [{"id": "F"}]}'])
+def test_unreadable_snapshot_gives_a_message_not_a_traceback(tmp_path: Path, content: str) -> None:
+    path = tmp_path / "bad.json"
+    path.write_text(content, encoding="utf-8")
+    result = runner.invoke(app, ["audit", str(path)])
+    assert result.exit_code == 2
+    assert "Cannot read" in result.output

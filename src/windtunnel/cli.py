@@ -15,6 +15,7 @@ from rich.console import Console
 from rich.table import Table
 
 from windtunnel.analysis import Policy
+from windtunnel.checks import definition_problem
 from windtunnel.engine import Scenario, SimConfig
 from windtunnel.plan import AUTO_FIX_RULES, audit, build_scenarios, compare
 from windtunnel.report import render_report
@@ -45,6 +46,15 @@ ProfilesOpt = Annotated[int, typer.Option(min=1, max=100_000, help="Synthetic pr
 SeedsOpt = Annotated[
     str, typer.Option(help="Comma-separated seeds; more seeds give a variance estimate.")
 ]
+
+
+def _load(path: Path) -> AccountSnapshot:
+    try:
+        return load_snapshot(path)
+    except ValueError as exc:  # not JSON, or not shaped like a snapshot
+        err_console.print(f"[red]Cannot read {path} as a snapshot:[/red]", str(exc)[:300])
+        err_console.print("Create one with `windtunnel pull`.")
+        raise typer.Exit(2) from exc
 
 
 def _start(snapshot: AccountSnapshot, start: str) -> int:
@@ -133,7 +143,7 @@ def audit_cmd(
     ] = "error",
 ) -> None:
     """Simulate an account and lint its flows. CI-friendly exit code."""
-    snap = load_snapshot(snapshot)
+    snap = _load(snapshot)
     config = SimConfig(start=_start(snap, start), days=days)
     scenario = _scenarios(snap, config.start, days, profiles, [seed])[0]
     result = audit(snap, scenario, config, Policy())
@@ -209,7 +219,7 @@ def _run_compare(
     fixed_out: Path | None,
     rules: tuple[str, ...] = AUTO_FIX_RULES,
 ) -> None:
-    snap = load_snapshot(snapshot_path)
+    snap = _load(snapshot_path)
     config = SimConfig(start=_start(snap, start), days=days)
     policy = Policy()
     with console.status(
@@ -258,7 +268,7 @@ def trace(
     start: StartOpt = DEFAULT_START,
 ) -> None:
     """Explain, step by step, what every flow did to one profile."""
-    snap = load_snapshot(snapshot)
+    snap = _load(snapshot)
     config = SimConfig(start=_start(snap, start), days=days)
     scenario = _scenarios(snap, config.start, days, profiles, [seed])[0]
     result = audit(snap, scenario, config, Policy()).result
@@ -370,13 +380,18 @@ def apply(
     """Write fixes back to Klaviyo. Dry run unless --yes."""
     from windtunnel.klaviyo import KlaviyoClient
 
-    before, after = load_snapshot(original), load_snapshot(fixed)
+    before, after = _load(original), _load(fixed)
     changed: list[tuple[str, str, dict[str, object]]] = []
     old_flows = {f.id: f for f in before.flows}
     for flow in after.flows:
         old = old_flows.get(flow.id)
-        if old is None:
+        if old is None or old.definition == flow.definition:
             continue
+        if problem := definition_problem(old.definition) or definition_problem(flow.definition):
+            err_console.print(
+                f"[red]Not writing anything: {flow.name} is unreadable:[/red]", problem
+            )
+            raise typer.Exit(2)
         old_actions = {str(a.get("id")): a for a in old.definition.get("actions", [])}
         for action in flow.definition.get("actions", []):
             if old_actions.get(str(action.get("id"))) != action:
@@ -432,7 +447,7 @@ def mcp_command(
     from windtunnel.agent import WindTunnel
     from windtunnel.mcp_server import build_server
 
-    snap = load_snapshot(snapshot or DEMO_SNAPSHOT)
+    snap = _load(snapshot or DEMO_SNAPSHOT)
     tunnel = WindTunnel.for_snapshot(snap, start, days=days, profiles=profiles, seeds=_seeds(seeds))
     # Fail now, with a readable message, rather than inside the first tool call.
     _scenarios(snap, tunnel.start, days, 1, [1])
