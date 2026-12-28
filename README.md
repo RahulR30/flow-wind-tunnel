@@ -4,7 +4,7 @@
 
 Flow Wind Tunnel pulls a Klaviyo account's flows through the API and replays thousands of
 synthetic shoppers through *all of them at once*. It shows which messages each person
-receives, which ones Klaviyo silently skips and why, and where flows collide. It then plans
+receives, which ones Klaviyo skips and why, and where flows collide. It then plans
 fixes, proves on the same shoppers that they help, and writes them back to Klaviyo. AI agents
 can use it through an MCP server to test a flow edit before making it.
 
@@ -29,8 +29,9 @@ Take Maya, a customer in the bundled demo account. On one ordinary morning she:
 4. at 13:30, **"Checkout #1 – Complete your order" is skipped by Smart Sending**, because
    Welcome #1 went out within the last 16 hours.
 
-The most valuable message of her day never arrives, and nothing in Klaviyo flags it. A flow's
-preview cannot show this, because the cause is in a *different* flow. Merchants ask about this
+The most valuable message of her day never arrives. Klaviyo does record the skip, in that
+email's own *Skipped* list, but only after it has happened, and you have to go and look for it.
+A flow's preview cannot show it, because the cause is in a *different* flow. Merchants ask about this
 in Klaviyo's own community ([example thread](https://community.klaviyo.com/marketing-30/how-to-know-if-multiple-klaviyo-flows-will-fire-on-the-same-person-and-what-to-do-about-it-19330)).
 
 The demo account (a fictional outdoor brand, Juniper Outdoor Co.) has the kinds of mistakes
@@ -282,8 +283,19 @@ uv run ruff check . && uv run ruff format --check . && uv run mypy src tests
 - **Building it:** this project was developed with Claude Code (Anthropic) as an AI coding
   assistant. It was used for research (reading Klaviyo's OpenAPI spec and documentation),
   design discussion, writing code, tests and documentation, and reviewing the results.
-  *(Author: describe your own role here, accurately: what you designed, decided, wrote,
-  reviewed and verified.)*
+- **My role (the author):** Claude Code wrote the code; I directed the work and checked it.
+  - *Design:* I guided the overall system design: simulate all flows together instead of one at a
+    time, re-test every proposed fix on the same shoppers, and make writing to Klaviyo opt-in
+    (a dry run first, then draft copies by default).
+  - *Direction:* I decided what to test on a real account and approved the steps that changed it:
+    setting flows live, creating draft copies, patching a flow, and repeating a test whose first
+    result was inconclusive. I required mismatches to be reported, not hidden.
+  - *Verification:* I ran the live test on my own Klaviyo account and test addresses. I read
+    Klaviyo's skip reasons in its interface, which the API does not expose, and compared them with
+    the predictions. I also checked the tool's edits in Klaviyo's flow builder.
+  - *Tests:* I reviewed the automated tests to make sure they check real behaviour, and
+    stress-tested the tool to look for gaps. The known ones are listed under
+    [Accuracy and limits](#accuracy-and-limits).
 - **At runtime:** the simulator, linter and fix planner use **no AI model**. They are
   deterministic code, so their answers are reproducible and explainable. AI enters only as a
   *client*: an agent can call the MCP tools to check a change before it makes it.
