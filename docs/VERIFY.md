@@ -141,6 +141,23 @@ Sending; the list update after it runs). The live run used **WT Checkout (A/B)**
 Checkout (same steps, Checkout #1 as an A/B test). T0 was 16:01:26 PST on 2026-12-24, so Welcome
 #2 is predicted **sent** at 10:00 on 2026-12-25.
 
+### Flow filter re-test (recorded 2026-12-28, before any event was sent)
+
+wt3's result was spoiled by bot suppression (see Results), so the flow-filter check is repeated on
+WT Browse alone, set live for about 70 minutes. Browse #1 now also carries the WT005 message
+filters patched in during step 4 (no Added to Cart / Started Checkout since flow start); nobody
+does either here, so they should not matter. wt4 is a new profile, checked for suppression before
+the start; wt2 is an existing unsuppressed profile doing the same thing; wt1 is the control.
+
+| Profile | Stimuli (minutes after T0) | Predicted at 60 |
+|---|---|---|
+| wt4 | Viewed Product 0, Placed Order 20 | Browse #1 **skipped, flow filter**; not added to WT Browsers |
+| wt2 | Viewed Product 0, Placed Order 20 | Browse #1 **skipped, flow filter**; not added to WT Browsers |
+| wt1 | Viewed Product 0 (second entry to the flow) | Browse #1 **sent** |
+
+wt1 has been through WT Browse before, so its result also depends on the flow allowing re-entry
+(the API returns no `reentry_criteria`, which the simulator reads as "allowed").
+
 ## Results
 
 | Check | Result | Date | Notes |
