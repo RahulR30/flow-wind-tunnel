@@ -229,9 +229,18 @@ WT103 has no direct fix of its own; the WT004 fix removes it. Messages that a fl
 
 Read this before trusting a number.
 
-- **Everything here has been checked against Klaviyo's published API spec and mocked HTTP
-  responses, but not yet against a live Klaviyo account.** [docs/VERIFY.md](docs/VERIFY.md) is
-  the checklist for doing that.
+- **Tested on a live Klaviyo account, at small scale.** In December 2026, four test profiles went
+  through test flows over two short runs, with the predictions written down first. All 10 email
+  outcomes that could be compared (sent or not sent) matched. Klaviyo's own skip log confirmed
+  that a welcome email blocked a checkout reminder through Smart Sending, and that the flow
+  filter is checked again when an email comes due. Creating draft copies and patching a flow in
+  place both worked.
+- **What the live test did not show.** One more profile outcome could not be used as planned,
+  because Klaviyo's bot protection suppressed that profile; the email was not sent, as predicted,
+  but for a different reason (the simulator now reports that reason). Two skip reasons were not
+  looked up. Daylight-saving changes, SMS and rejoining a list-triggered flow were not tested.
+  Four profiles support the rules; they say nothing about how often these problems occur in a
+  real store. [docs/VERIFY.md](docs/VERIFY.md) has every result.
 - [docs/SEMANTICS.md](docs/SEMANTICS.md) labels every simulation rule as *spec*, *help center*
   (with a link to the article) or *assumption*. Smart Sending (windows, per-channel countdowns,
   transactional exemptions) and per-step profile-filter checks follow Klaviyo's help-center
@@ -312,7 +321,7 @@ src/windtunnel/
   agent.py        what-if service for agents              mcp_server.py  MCP tools
   cli.py          `windtunnel` command
 docs/SEMANTICS.md   every simulation rule and its source
-docs/VERIFY.md      checklist for testing against a live account
+docs/VERIFY.md      live-account test: checklist, predictions and results
 examples/           reproducible snippets
 tests/              unit, property, golden, HTTP and schema tests
 ```

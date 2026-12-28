@@ -42,7 +42,8 @@ NY = ZoneInfo("America/New_York")
 
 
 def person(pid: str = "p", **kw: object) -> ProfileState:
-    return ProfileState(id=pid, email=f"{pid}@example.com", email_consent="subscribed", **kw)  # type: ignore[arg-type]
+    kw.setdefault("email_consent", "subscribed")
+    return ProfileState(id=pid, email=f"{pid}@example.com", **kw)  # type: ignore[arg-type]
 
 
 def run(
@@ -160,6 +161,38 @@ class TestEntryAndFilters:
         assert r.deliveries == []
         assert r.runs[0].outcome == "completed"
         assert [t.detail for t in r.trace if t.kind == "skip-send"] == ["Email 2: flow filter"]
+
+    @pytest.mark.parametrize(
+        ("consent", "status", "transactional", "reason"),
+        [
+            # Live 2026-12-24: Klaviyo reported "Person Suppressed" for a profile failing both.
+            ("suppressed", "live", False, "no marketing consent"),
+            ("never_subscribed", "live", False, "flow filter"),
+            ("suppressed", "live", True, "flow filter"),  # transactional email needs no consent
+            ("suppressed", "draft", False, "flow filter"),
+        ],
+    )
+    def test_reason_when_flow_filter_fails(
+        self, consent: str, status: str, transactional: bool, reason: str
+    ) -> None:
+        action = email("2")
+        action["data"]["status"] = status
+        action["data"]["message"]["transactional"] = transactional
+        snap = snapshot(
+            metric_flow(
+                "F",
+                "cart",
+                [delay("1", "2", 4), action],
+                profile_filter=flt([zero_since_start(M["checkout"])]),
+            )
+        )
+        r = run(
+            snap,
+            [TrackEvent(at(0, 9), "p", M["cart"]), TrackEvent(at(0, 10), "p", M["checkout"])],
+            profiles=[person(email_consent=consent)],
+        )
+        assert r.deliveries == []
+        assert dict(r.skip_reasons) == {("F", "2", reason): 1}
 
     def test_profile_filter_is_checked_at_entry(self) -> None:
         # Filter: is a member of list L1. Members get both emails; non-members never enter.

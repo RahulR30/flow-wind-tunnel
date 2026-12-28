@@ -198,6 +198,8 @@ _UNGATED_ACTION_TYPES = frozenset(
     {"time-delay", "target-date", "conditional-split", "trigger-split", "multi-branch-split"}
 )
 
+_NO_CONSENT = "no marketing consent"  # Klaviyo: "Person Suppressed"
+
 _PRIORITY_STIMULUS = 0
 _PRIORITY_DATE_ENTRY = 1
 _PRIORITY_STEP = 2
@@ -568,6 +570,15 @@ class Simulator:
             if not self._resolve(eval_filter(flow.profile_filter, ctx), ctx, f"flow:{flow.id}"):
                 self.action_hits[(flow.id, action.id)] += 1
                 reason = "flow filter"
+                # A live message to someone who fails both this filter and the consent check is
+                # reported by Klaviyo as "Person Suppressed", not "Fails Flow Filters" (one
+                # suppressed profile, live 2026-12-24, VERIFY.md). It is skipped either way.
+                if (
+                    action.is_message
+                    and self._is_live(action)
+                    and self._lacks_consent(profile, action)
+                ):
+                    reason = _NO_CONSENT
                 if action.is_message:
                     self.skip_reasons[(flow.id, action.id, reason)] += 1
                 self._log(
@@ -743,6 +754,14 @@ class Simulator:
     def _is_live(self, action: Action) -> bool:
         return self.config.treat_all_actions_as_live or action.status == "live"
 
+    def _lacks_consent(self, profile: ProfileState, action: Action) -> bool:
+        # Only transactional *email* may go to non-subscribers; transactional SMS still needs
+        # consent (help center, "Understanding transactional messages").
+        channel = action.channel or "unknown"
+        if channel == "email" and action.message.get("transactional", False):
+            return False
+        return not profile.can_receive_marketing(channel)
+
     def _do_send(
         self, now: int, run: Run, flow: Flow, profile: ProfileState, action: Action
     ) -> None:
@@ -752,12 +771,8 @@ class Simulator:
         reason: str | None = None
         if not self._is_live(action):
             reason = f"message status is {action.status}"
-        elif not (transactional and channel == "email") and not profile.can_receive_marketing(
-            channel
-        ):
-            # Only transactional *email* may go to non-subscribers; transactional SMS still
-            # needs consent (help center, "Understanding transactional messages").
-            reason = "no marketing consent"
+        elif self._lacks_consent(profile, action):
+            reason = _NO_CONSENT
         else:
             filters = msg.get("additional_filters")
             if filters:
@@ -867,7 +882,7 @@ class Simulator:
         self, now: int, run: Run, flow: Flow, profile: ProfileState, action: Action
     ) -> None:
         # ListUpdateActionData: {list_id, on_execution: bool}. The spec says the flag chooses
-        # add/remove without saying which is which; true = add is an assumption (SEMANTICS.md).
+        # add/remove without saying which is which; true = add was confirmed live (VERIFY.md).
         list_id = action.data.get("list_id")
         add = action.data.get("on_execution")
         if self._is_live(action) and list_id and isinstance(add, bool):
