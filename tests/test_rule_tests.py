@@ -36,8 +36,7 @@ def test_flows_match_klaviyos_schema_and_are_created_as_drafts(validator: Any) -
 
 # What Klaviyo did on 2026-12-28 for all three test profiles (docs/VERIFY.md, "Rule test results"),
 # not what the simulator said beforehand: it was wrong about 10, 12, 13 and 17. Values that arrived
-# a minute or so after the check are listed as the value they settled on. Flow 16's second check
-# (the next day) is a prediction.
+# a minute or so after the check are listed as the value they settled on.
 LIVE: dict[tuple[str, int, str], str | None] = {
     ("01", 3, "wtr_filter_a"): "ran",
     ("01", 14, "wtr_filter_b"): None,

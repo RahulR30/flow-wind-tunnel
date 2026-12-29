@@ -242,8 +242,8 @@ Read this before trusting a number.
   looked up. Daylight-saving changes and SMS were not tested. Four profiles support the rules;
   they say nothing about how often these problems occur in a real store.
 - **Single rules were tested too, and some were wrong.** 18 small flows each checked one rule, again
-  with predictions recorded first. 13 matched, 4 did not, and 1 is still pending. All 7 rules backed
-  by Klaviyo's documentation matched; 4 of the 10 finished assumptions were wrong: whether the
+  with predictions recorded first. 14 matched and 4 did not. All 7 rules backed
+  by Klaviyo's documentation matched; 4 of the 11 assumptions were wrong: whether the
   triggering event counts as "since starting this flow", missing true/false properties, the old
   "has not been in this flow" filter, and random splits. All four are fixed, but the assumptions
   that remain untested deserve the same doubt. [docs/VERIFY.md](docs/VERIFY.md) has every result.

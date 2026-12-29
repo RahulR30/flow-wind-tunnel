@@ -232,8 +232,8 @@ because its checker shared the first mistake and its accounts used the wrong for
 Run on 2026-12-28 with wt1, wt2 and wt4. T0 was 14:02:50 PST. The runner read every property about
 every 15 seconds. All three people gave the same result in every flow.
 
-**13 rules matched, 4 did not, 1 is pending** (flow 16, due just after 00:05 on 2026-12-29). Every
-rule with help center or spec support matched (7 of 7). Of the 11 that were assumptions, 6 matched
+**14 rules matched and 4 did not** (flow 16 finished on 2026-12-29). Every
+rule with help center or spec support matched (7 of 7). Of the 11 that were assumptions, 7 matched
 and 4 were wrong.
 
 | Flow | Predicted | Klaviyo | |
@@ -251,9 +251,13 @@ and 4 were wrong.
 | **13 not in this flow** | second run blocked | **Second run went through** | **Wrong** |
 | 14 re-entry after 1 hour | blocked at 30, allowed at 70 | Same | Match |
 | 15 two runs at once | both ran | Both ran | Match |
-| 16 wait 0 days until 00:05 | not set at 60 | Not set at 60 | Pending |
+| 16 wait 0 days until 00:05 | not set at 60; set the next day | Not set at 77 min; set for all three when read at 00:15 on 2026-12-29 | Match (see below) |
 | **17 random sample repeats** | always the same path | **Both paths, for all three people** | **Wrong** |
 | 18 update seen by next step | `yes` | `yes` | Match (one of three at 6 min, not by 5) |
+
+Flow 16's time is indirect: nothing was watching at midnight. Klaviyo's "last updated" times for the
+three profiles are 00:06:17, 00:06:22 and 00:06:37, which fits a step that came due at 00:05. The
+flow was then set to draft; all 25 flows in the account are drafts.
 
 What the four misses were, and what changed in the simulator:
 
