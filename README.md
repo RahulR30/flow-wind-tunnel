@@ -314,9 +314,10 @@ uv run ruff check . && uv run ruff format --check . && uv run mypy src tests
   - *Direction:* I decided what to test on a real account and approved the steps that changed it:
     setting flows live, creating draft copies, patching a flow, and repeating a test whose first
     result was inconclusive. I required mismatches to be reported, not hidden.
-  - *Verification:* I ran the live test on my own Klaviyo account and test addresses. I read
-    Klaviyo's skip reasons in its interface, which the API does not expose, and compared them with
-    the predictions. I also checked the tool's edits in Klaviyo's flow builder.
+  - *Verification:* The live tests ran on my own Klaviyo account and test addresses, with my
+    approval; Claude Code wrote and ran the scripts and compared the results with the predictions.
+    I looked up Klaviyo's skip reasons in its interface, which the API does not expose, and
+    checked the tool's edits in Klaviyo's flow builder.
   - *Tests:* I reviewed the automated tests to make sure they check real behaviour, and had a
     stress test built to look for gaps. What it found and fixed is listed under
     [Testing and quality](#testing-and-quality); the known remaining gaps are under
